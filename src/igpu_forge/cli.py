@@ -858,7 +858,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--profile", default=None, help="Override del perfil de hardware.")
     p_start.add_argument("--game-profile", default=None, help="Receta de juego en profiles/games/.")
     p_start.add_argument("--preset", choices=VALID_PRESETS, default=None, help="Preset rapido de juego (heavy -> heavy-3d-cool, max -> max-visual-native).")
-    p_start.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: cool (default), smart (P-core 3300MHz), balanced o perf.")
+    p_start.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: cool, tdp-gpu (cede TDP del CPU a la iGPU), smart, balanced o perf.")
     p_start.add_argument("--fps-cap", type=int, default=None, help="Tope de FPS para el limitador integrado de Magpie (15-240).")
     p_start.add_argument("--scale-mode", choices=VALID_SCALE_MODES, default=None, help="Modo de escalado Magpie.")
     p_start.add_argument("--sharpness", type=float, default=None, help="Nitidez 0.0 - 1.0.")

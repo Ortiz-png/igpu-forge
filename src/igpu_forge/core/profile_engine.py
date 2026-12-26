@@ -9,7 +9,7 @@ from typing import Any
 from igpu_forge.core.models import HardwareProfile, MonitorInfo, ResolvedProfile
 
 VALID_SCALE_MODES = ("fsr1", "nis", "cas", "lanczos")
-VALID_THERMAL_MODES = ("cool", "smart", "balanced", "perf")
+VALID_THERMAL_MODES = ("cool", "tdp-gpu", "smart", "balanced", "perf")
 VALID_PRESETS = ("heavy", "max")
 PRESET_TO_GAME_PROFILE = {
     "heavy": "heavy-3d-cool",

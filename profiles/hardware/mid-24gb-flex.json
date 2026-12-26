@@ -52,6 +52,15 @@
       "sharpness": 0.35,
       "frame_rate_limiter_enabled": true
     },
+    "tdp-gpu": {
+      "perf_boost_mode": 0,
+      "cpu_boost_cap_pct": 72,
+      "cpu_freq_max_mhz": 2000,
+      "intel_gfx_power": 2,
+      "scale_mode": "nis",
+      "sharpness": 0.35,
+      "frame_rate_limiter_enabled": true
+    },
     "smart": {
       "perf_boost_mode": 3,
       "cpu_boost_cap_pct": 90,

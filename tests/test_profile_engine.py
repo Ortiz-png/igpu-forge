@@ -131,6 +131,16 @@ class TestProfileEngine(unittest.TestCase):
         self.assertEqual(resolved.render_height, 1080)
         self.assertFalse(resolved.frame_rate_limiter_enabled)
 
+    def test_tdp_gpu_mode_shifts_power_budget_to_igpu(self) -> None:
+        hw = make_mid_24gb_flex_hw()
+        resolved = self.engine.resolve(hw, thermal_mode="tdp-gpu")
+        self.assertEqual(resolved.thermal_mode, "tdp-gpu")
+        self.assertEqual(resolved.perf_boost_mode, 0)
+        self.assertEqual(resolved.cpu_boost_cap_pct, 72)
+        self.assertEqual(resolved.cpu_freq_max_mhz, 2000)
+        self.assertEqual(resolved.intel_gfx_power, 2)
+        self.assertEqual(resolved.scale_mode, "nis")
+
     def test_invalid_arguments_raise_value_error(self) -> None:
         hw = make_mid_24gb_flex_hw()
         with self.assertRaises(ValueError):
