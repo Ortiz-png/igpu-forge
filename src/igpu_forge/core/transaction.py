@@ -102,6 +102,7 @@ class TransactionManager:
                     cpu_freq_max1_mhz=profile.cpu_freq_max1_mhz,
                     perf_epp=profile.perf_epp,
                     perf_epp1=profile.perf_epp1,
+                    power_overlay=profile.power_overlay,
                 )
                 snapshot["power_applied"] = bool(power_res.get("ok", False))
                 snapshot["power_apply_result"] = power_res

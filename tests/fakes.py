@@ -165,6 +165,7 @@ class FakePlatformAdapter:
         cpu_freq_max1_mhz: int | None = None,
         perf_epp: int | None = None,
         perf_epp1: int | None = None,
+        power_overlay: str | None = None,
     ) -> dict[str, Any]:
         prev = self.get_power_state()
         self.applied_caps.append(cpu_boost_cap_pct)
@@ -177,6 +178,7 @@ class FakePlatformAdapter:
             "perf_epp": perf_epp,
             "perf_epp1": perf_epp1,
             "intel_gfx_power": intel_gfx_power,
+            "power_overlay": power_overlay,
         })
         self.current_power.procthrottlemax_ac = cpu_boost_cap_pct
         self.current_power.procthrottlemax_dc = cpu_boost_cap_pct
@@ -201,6 +203,8 @@ class FakePlatformAdapter:
         if intel_gfx_power is not None and self.current_power.intel_gfx_power_ac is not None:
             self.current_power.intel_gfx_power_ac = intel_gfx_power
             self.current_power.intel_gfx_power_dc = intel_gfx_power
+        if power_overlay is not None:
+            self.current_power.power_overlay_guid = power_overlay
         return {"ok": True, "previous": prev.to_dict(), "current": self.current_power.to_dict()}
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]:

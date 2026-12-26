@@ -524,10 +524,11 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
             f"Upscaler       : {upscaler.name} ({profile.scale_mode.upper()}, sharpness={profile.sharpness:.2f}, "
             f"FPS limiter={'ON' if profile.frame_rate_limiter_enabled else 'OFF'} @ {profile.fps_cap} FPS)"
         )
+        overlay_tag = f" | Power Overlay={profile.power_overlay}" if profile.power_overlay else ""
         print(
             f"Control hibrido: {_format_hybrid_power_summary(profile)} | "
             f"PERFBOOSTMODE={profile.perf_boost_mode} | E-cap={profile.cpu_boost_cap_pct}% | "
-            f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%"
+            f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%{overlay_tag}"
         )
         if bg_apply_res is not None:
             print(
@@ -564,8 +565,33 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         else:
             print("\nSesion en curso... Presiona Ctrl+C para detener y restaurar el sistema.")
 
+        stop_requested = False
+        ctrl_handler_ref = None
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                k32 = ctypes.windll.kernel32
+                # Desactivar QuickEdit para evitar que un clic en la consola congele el monitor en vivo
+                h_in = k32.GetStdHandle(-10)
+                mode = ctypes.c_uint32(0)
+                if h_in and k32.GetConsoleMode(h_in, ctypes.byref(mode)):
+                    k32.SetConsoleMode(h_in, (mode.value & ~0x0040) | 0x0080)
+
+                @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint32)
+                def _win_ctrl_handler(ctrl_type: int) -> int:
+                    nonlocal stop_requested
+                    if ctrl_type in (0, 1, 2, 5, 6):  # CTRL_C, CTRL_BREAK, CTRL_CLOSE, LOGOFF, SHUTDOWN
+                        stop_requested = True
+                        return 1
+                    return 0
+
+                ctrl_handler_ref = _win_ctrl_handler
+                k32.SetConsoleCtrlHandler(ctrl_handler_ref, True)
+            except Exception:
+                ctrl_handler_ref = None
+
         next_tick = time.monotonic() + 1.0
-        while True:
+        while not stop_requested:
             now_m = time.monotonic()
             if deadline is not None and now_m >= deadline:
                 break

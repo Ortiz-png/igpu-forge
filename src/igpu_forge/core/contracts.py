@@ -28,6 +28,7 @@ class PlatformAdapter(Protocol):
         cpu_freq_max1_mhz: int | None = None,
         perf_epp: int | None = None,
         perf_epp1: int | None = None,
+        power_overlay: str | None = None,
     ) -> dict[str, Any]: ...
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]: ...

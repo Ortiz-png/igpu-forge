@@ -35,6 +35,7 @@ class LinuxPlatformAdapter:
         cpu_freq_max1_mhz: int | None = None,
         perf_epp: int | None = None,
         perf_epp1: int | None = None,
+        power_overlay: str | None = None,
     ) -> dict[str, Any]:
         return {
             "ok": True,
@@ -47,6 +48,7 @@ class LinuxPlatformAdapter:
             "perf_epp": perf_epp,
             "perf_epp1": perf_epp1,
             "intel_gfx_power": intel_gfx_power,
+            "power_overlay": power_overlay,
         }
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]:

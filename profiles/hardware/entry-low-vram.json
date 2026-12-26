@@ -40,6 +40,20 @@
     "dual_channel_ceiling_rule": "none"
   },
   "thermal_modes": {
+    "screen-safe": {
+      "power_overlay": "efficiency",
+      "perf_boost_mode": 0,
+      "cpu_boost_cap_pct": 65,
+      "cpu_boost_cap1_pct": 75,
+      "cpu_freq_max_mhz": 1300,
+      "cpu_freq_max1_mhz": 1900,
+      "perf_epp": 90,
+      "perf_epp1": 75,
+      "intel_gfx_power": 0,
+      "scale_mode": "nis",
+      "sharpness": 0.30,
+      "frame_rate_limiter_enabled": true
+    },
     "cool": {
       "perf_boost_mode": 0,
       "cpu_boost_cap_pct": 65,

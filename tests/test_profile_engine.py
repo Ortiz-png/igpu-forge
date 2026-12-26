@@ -183,6 +183,19 @@ class TestProfileEngine(unittest.TestCase):
         self.assertAlmostEqual(resolved.sharpness, 0.35)
         self.assertTrue(resolved.frame_rate_limiter_enabled)
 
+    def test_screen_safe_mode_enables_efficiency_overlay_and_low_voltage_igpu(self) -> None:
+        hw = make_mid_24gb_flex_hw()
+        resolved = self.engine.resolve(hw, thermal_mode="screen-safe")
+        self.assertEqual(resolved.thermal_mode, "screen-safe")
+        self.assertEqual(resolved.power_overlay, "efficiency")
+        self.assertEqual(resolved.intel_gfx_power, 0)
+        self.assertEqual(resolved.perf_boost_mode, 0)
+        self.assertEqual(resolved.cpu_freq_max_mhz, 1300)
+        self.assertEqual(resolved.cpu_freq_max1_mhz, 2000)
+        self.assertEqual(resolved.perf_epp, 90)
+        self.assertEqual(resolved.perf_epp1, 75)
+        self.assertTrue(resolved.frame_rate_limiter_enabled)
+
     def test_invalid_arguments_raise_value_error(self) -> None:
         hw = make_mid_24gb_flex_hw()
         with self.assertRaises(ValueError):

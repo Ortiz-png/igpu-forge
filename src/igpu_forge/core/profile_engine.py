@@ -9,7 +9,7 @@ from typing import Any
 from igpu_forge.core.models import HardwareProfile, MonitorInfo, ResolvedProfile
 
 VALID_SCALE_MODES = ("fsr1", "nis", "cas", "lanczos")
-VALID_THERMAL_MODES = ("cool", "tdp-gpu", "smart", "balanced", "perf")
+VALID_THERMAL_MODES = ("screen-safe", "cool", "tdp-gpu", "smart", "balanced", "perf")
 VALID_PRESETS = ("heavy", "max")
 PRESET_TO_GAME_PROFILE = {
     "heavy": "heavy-3d-cool",
@@ -154,12 +154,15 @@ class ProfileEngine:
         perf_epp = int(sys_cfg["perf_epp"]) if sys_cfg.get("perf_epp") is not None else None
         perf_epp1 = int(sys_cfg["perf_epp1"]) if sys_cfg.get("perf_epp1") is not None else None
         intel_gfx_power = int(sys_cfg.get("intel_gfx_power", 1))
-        frame_rate_limiter_enabled = bool(thermal_clean == "cool")
+        power_overlay: str | None = str(sys_cfg["power_overlay"]).strip().lower() if sys_cfg.get("power_overlay") else None
+        frame_rate_limiter_enabled = bool(thermal_clean in ("cool", "screen-safe"))
 
         # Aplicar bloque thermal_modes del perfil de hardware si existe
         thermal_modes_cfg = raw_hw.get("thermal_modes") or {}
         t_cfg = thermal_modes_cfg.get(thermal_clean) or {}
         if t_cfg:
+            if t_cfg.get("power_overlay") is not None:
+                power_overlay = str(t_cfg["power_overlay"]).strip().lower() or None
             if t_cfg.get("perf_boost_mode") is not None:
                 perf_boost_mode = int(t_cfg["perf_boost_mode"])
             if t_cfg.get("cpu_boost_cap_pct") is not None:
@@ -290,6 +293,7 @@ class ProfileEngine:
             perf_epp=perf_epp,
             perf_epp1=perf_epp1,
             intel_gfx_power=intel_gfx_power,
+            power_overlay=power_overlay,
             frame_rate_limiter_enabled=frame_rate_limiter_enabled,
             raw_profile=raw_hw,
             game_profile_id=resolved_game_id,

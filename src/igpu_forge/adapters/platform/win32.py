@@ -7,11 +7,67 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
 from igpu_forge.core.models import HardwareProfile, PowerState
 from igpu_forge.core.probe import parse_hardware_probe_dict
+
+POWER_OVERLAY_GUIDS: dict[str, str] = {
+    "efficiency": "961cc777-2547-4f9d-8174-7d86181b8a7a",
+    "balanced": "00000000-0000-0000-0000-000000000000",
+    "performance": "ded574b5-45a0-4f42-8737-46345c09c238",
+}
+
+
+class _WIN_GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+    @classmethod
+    def from_uuid_str(cls, guid_str: str) -> "_WIN_GUID":
+        return cls.from_buffer_copy(uuid.UUID(guid_str).bytes_le)
+
+    def to_uuid_str(self) -> str:
+        return str(uuid.UUID(bytes_le=bytes(self)))
+
+
+def get_windows_power_overlay_guid() -> str | None:
+    """Lee el Power Mode Overlay de Windows 11 (Intel IPF/DTT) via powrprof.dll."""
+    if sys.platform != "win32":
+        return None
+    try:
+        powr = ctypes.windll.powrprof
+        if not hasattr(powr, "PowerGetActualOverlayScheme"):
+            return None
+        g = _WIN_GUID()
+        if powr.PowerGetActualOverlayScheme(ctypes.byref(g)) == 0:
+            return g.to_uuid_str()
+    except Exception:
+        return None
+    return None
+
+
+def set_windows_power_overlay_guid(overlay: str) -> dict[str, Any]:
+    """Aplica el Power Mode Overlay de Windows 11 (efficiency/balanced/performance o GUID)."""
+    if sys.platform != "win32":
+        return {"ok": False, "reason": "not_windows"}
+    key = overlay.strip().lower()
+    target_guid = POWER_OVERLAY_GUIDS.get(key, overlay.strip())
+    try:
+        powr = ctypes.windll.powrprof
+        if not hasattr(powr, "PowerSetActiveOverlayScheme"):
+            return {"ok": False, "reason": "api_unavailable"}
+        g = _WIN_GUID.from_uuid_str(target_guid)
+        rc = int(powr.PowerSetActiveOverlayScheme(ctypes.byref(g)))
+        return {"ok": rc == 0, "rc": rc, "guid": target_guid}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "guid": target_guid}
 
 
 class _MEMORYSTATUSEX(ctypes.Structure):
@@ -101,8 +157,10 @@ class Win32PlatformAdapter:
     def get_power_state(self) -> PowerState:
         payload = self._run_ps_json("power_ctl.ps1", ["-Action", "get"], timeout=15)
         if not payload.get("ok"):
-            return PowerState()
-        return PowerState.from_dict(payload)
+            return PowerState(power_overlay_guid=get_windows_power_overlay_guid())
+        state = PowerState.from_dict(payload)
+        state.power_overlay_guid = get_windows_power_overlay_guid()
+        return state
 
     def apply_power_tuning(
         self,
@@ -114,6 +172,7 @@ class Win32PlatformAdapter:
         cpu_freq_max1_mhz: int | None = None,
         perf_epp: int | None = None,
         perf_epp1: int | None = None,
+        power_overlay: str | None = None,
     ) -> dict[str, Any]:
         clamped_cap = max(50, min(100, int(cpu_boost_cap_pct)))
         args = [
@@ -180,7 +239,10 @@ class Win32PlatformAdapter:
                 "-IntelGfxPowerDc",
                 str(gfx_val),
             ])
-        return self._run_ps_json("power_ctl.ps1", args, timeout=15)
+        res = self._run_ps_json("power_ctl.ps1", args, timeout=15)
+        if power_overlay:
+            res["power_overlay"] = set_windows_power_overlay_guid(power_overlay)
+        return res
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]:
         args = ["-Action", "restore"]
@@ -218,7 +280,10 @@ class Win32PlatformAdapter:
             args.extend(["-IntelGfxPowerAc", str(int(state.intel_gfx_power_ac))])
         if state.intel_gfx_power_dc is not None:
             args.extend(["-IntelGfxPowerDc", str(int(state.intel_gfx_power_dc))])
-        return self._run_ps_json("power_ctl.ps1", args, timeout=15)
+        res = self._run_ps_json("power_ctl.ps1", args, timeout=15)
+        if state.power_overlay_guid:
+            res["power_overlay_restore"] = set_windows_power_overlay_guid(state.power_overlay_guid)
+        return res
 
     def get_memory_usage_mb(self) -> dict[str, float | None]:
         """Consulta rapida (<1 ms) de RAM total y usada via GlobalMemoryStatusEx."""
