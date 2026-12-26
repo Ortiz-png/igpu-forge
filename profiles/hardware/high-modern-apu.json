@@ -1,0 +1,35 @@
+{
+  "id": "high-modern-apu",
+  "name": "High Modern APU (RDNA3 / Arc Xe-LPG / Dual-Channel 32 GB+)",
+  "description": "Perfil de alto presupuesto para APUs modernas con ancho de banda simetrico amplio.",
+  "target_display": {
+    "width": 1920,
+    "height": 1080
+  },
+  "render_resolutions": [
+    { "width": 1600, "height": 900, "label": "900p" },
+    { "width": 1440, "height": 810, "label": "810p" },
+    { "width": 1920, "height": 1080, "label": "1080p" }
+  ],
+  "default_render": { "width": 1600, "height": 900 },
+  "upscaler": {
+    "backend": "magpie",
+    "scale_mode": "fsr1",
+    "fallback_modes": ["cas", "nis", "lanczos"],
+    "sharpness": 0.30,
+    "hotkey": "Alt+Shift+A",
+    "vsync": true
+  },
+  "frame_pacing": {
+    "fps_cap_60hz": 60,
+    "fps_cap_60hz_alt": 60,
+    "fps_cap_high_refresh": 60,
+    "allow_40fps_only_high_refresh_or_vrr": true
+  },
+  "system_tuning": {
+    "cpu_boost_cap_pct": 98,
+    "working_set_budget_mb": 26624,
+    "flex_mode_aware": false,
+    "dual_channel_ceiling_rule": "none"
+  }
+}

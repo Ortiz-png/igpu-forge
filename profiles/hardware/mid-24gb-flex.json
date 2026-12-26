@@ -1,0 +1,40 @@
+{
+  "id": "mid-24gb-flex",
+  "name": "Mid iGPU / 24 GB Flex Mode (Referencia i7-12650H + UHD 64 EU)",
+  "description": "Perfil de referencia para laptops Intel UHD 64 EU / Iris Xe con 24 GB RAM en Flex Mode (16+8 GB).",
+  "target_display": {
+    "width": 1920,
+    "height": 1080
+  },
+  "render_resolutions": [
+    { "width": 1366, "height": 768, "label": "768p" },
+    { "width": 1440, "height": 810, "label": "810p" },
+    { "width": 1280, "height": 720, "label": "720p" }
+  ],
+  "default_render": { "width": 1366, "height": 768 },
+  "upscaler": {
+    "backend": "magpie",
+    "scale_mode": "fsr1",
+    "fallback_modes": ["nis", "cas", "lanczos"],
+    "mode_presets": {
+      "fsr1": { "sharpness": 0.45, "recommended_for": "Calidad/nitidez general 720p-810p -> 1080p" },
+      "nis": { "sharpness": 0.35, "recommended_for": "Baja latencia" },
+      "cas": { "sharpness": 0.30, "recommended_for": "900p ligero sin artefactos de borde" }
+    },
+    "sharpness": 0.45,
+    "hotkey": "Alt+Shift+A",
+    "vsync": true
+  },
+  "frame_pacing": {
+    "fps_cap_60hz": 60,
+    "fps_cap_60hz_alt": 30,
+    "fps_cap_high_refresh": 40,
+    "allow_40fps_only_high_refresh_or_vrr": true
+  },
+  "system_tuning": {
+    "cpu_boost_cap_pct": 88,
+    "working_set_budget_mb": 14500,
+    "flex_mode_aware": true,
+    "dual_channel_ceiling_rule": "2x_smallest_dimm"
+  }
+}

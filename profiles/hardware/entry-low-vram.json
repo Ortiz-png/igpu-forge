@@ -1,0 +1,34 @@
+{
+  "id": "entry-low-vram",
+  "name": "Entry iGPU / Low Shared RAM",
+  "description": "Perfil conservador para iGPUs de entrada o equipos con <= 12 GB RAM / single-channel.",
+  "target_display": {
+    "width": 1920,
+    "height": 1080
+  },
+  "render_resolutions": [
+    { "width": 1280, "height": 720, "label": "720p" },
+    { "width": 1152, "height": 648, "label": "648p" }
+  ],
+  "default_render": { "width": 1280, "height": 720 },
+  "upscaler": {
+    "backend": "magpie",
+    "scale_mode": "nis",
+    "fallback_modes": ["lanczos"],
+    "sharpness": 0.30,
+    "hotkey": "Alt+Shift+A",
+    "vsync": true
+  },
+  "frame_pacing": {
+    "fps_cap_60hz": 30,
+    "fps_cap_60hz_alt": 60,
+    "fps_cap_high_refresh": 60,
+    "allow_40fps_only_high_refresh_or_vrr": true
+  },
+  "system_tuning": {
+    "cpu_boost_cap_pct": 85,
+    "working_set_budget_mb": 6144,
+    "flex_mode_aware": false,
+    "dual_channel_ceiling_rule": "none"
+  }
+}

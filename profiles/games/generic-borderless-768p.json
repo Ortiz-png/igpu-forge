@@ -1,0 +1,17 @@
+{
+  "id": "generic-borderless-768p",
+  "name": "Generico Ventana/Borderless 768p -> 1080p",
+  "process_names": [],
+  "notes": "Receta segura de ejemplo: solo sugiere ventana 1366x768 y escalado externo Magpie FSR 1.0 sin tocar archivos del juego.",
+  "window": {
+    "mode": "windowed",
+    "width": 1366,
+    "height": 768,
+    "resize_via_win32": false
+  },
+  "upscaler": {
+    "scale_mode": "fsr1",
+    "sharpness": 0.45
+  },
+  "config_patches": []
+}

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "igpu-forge Game Profile",
+  "description": "Receta segura de ventana y escalado externo (nunca modifica binarios, DLLs ni partidas guardadas).",
+  "type": "object",
+  "required": ["id", "name", "window", "upscaler"],
+  "properties": {
+    "id": { "type": "string", "minLength": 2 },
+    "name": { "type": "string", "minLength": 2 },
+    "process_names": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "notes": { "type": "string" },
+    "window": {
+      "type": "object",
+      "required": ["mode", "width", "height"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["windowed", "borderless"] },
+        "width": { "type": "integer", "minimum": 640, "maximum": 3840 },
+        "height": { "type": "integer", "minimum": 360, "maximum": 2160 },
+        "resize_via_win32": { "type": "boolean", "default": false }
+      }
+    },
+    "upscaler": {
+      "type": "object",
+      "properties": {
+        "scale_mode": { "type": "string", "enum": ["fsr1", "nis", "cas", "lanczos"] },
+        "sharpness": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "config_patches": {
+      "type": "array",
+      "description": "Lista opcional de parches reversibles a archivos externos JSON/INI/CFG (prohibido tocar .exe/.dll/.sav).",
+      "items": {
+        "type": "object",
+        "required": ["path", "format", "updates"],
+        "properties": {
+          "path": { "type": "string" },
+          "format": { "type": "string", "enum": ["json", "ini"] },
+          "updates": { "type": "object" }
+        }
+      }
+    }
+  }
+}

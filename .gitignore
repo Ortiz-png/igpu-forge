@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.venv/
+
+# Runtime & vendor artifacts
+vendor/
+state/
+logs/
+telemetry/
+feedback/
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
