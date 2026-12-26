@@ -1,4 +1,4 @@
-"""Motor de seleccion y resolucion de perfiles de hardware y juego."""
+"""Motor de seleccion y resolucion de perfiles de hardware, modo termico y juego."""
 
 from __future__ import annotations
 
@@ -9,6 +9,11 @@ from typing import Any
 from igpu_forge.core.models import HardwareProfile, MonitorInfo, ResolvedProfile
 
 VALID_SCALE_MODES = ("fsr1", "nis", "cas", "lanczos")
+VALID_THERMAL_MODES = ("cool", "balanced", "perf")
+VALID_PRESETS = ("heavy",)
+PRESET_TO_GAME_PROFILE = {
+    "heavy": "heavy-3d-cool",
+}
 HIGH_APU_KEYWORDS = ("780m", "880m", "890m", "arc", "xe-lpg", "radeon 7", "radeon 8")
 
 
@@ -75,7 +80,7 @@ def resolve_fps_cap(frame_pacing: dict[str, Any], monitor: MonitorInfo) -> tuple
 
 
 class ProfileEngine:
-    """Resuelve el perfil efectivo combinando hardware, receta de juego y overrides CLI."""
+    """Resuelve el perfil efectivo combinando hardware, modo termico, receta de juego y overrides CLI."""
 
     def __init__(self, profiles_root: Path) -> None:
         self.profiles_root = profiles_root
@@ -95,6 +100,9 @@ class ProfileEngine:
         game_profile_id: str | None = None,
         scale_mode_override: str | None = None,
         sharpness_override: float | None = None,
+        thermal_mode: str = "cool",
+        fps_cap_override: int | None = None,
+        preset: str | None = None,
     ) -> ResolvedProfile:
         hw_profiles = self.list_hardware_profiles()
         if not hw_profiles:
@@ -105,6 +113,22 @@ class ProfileEngine:
             available = ", ".join(sorted(hw_profiles.keys()))
             raise KeyError(f"Perfil de hardware '{chosen_id}' no encontrado. Disponibles: {available}")
 
+        thermal_clean = (thermal_mode or "cool").strip().lower()
+        if thermal_clean not in VALID_THERMAL_MODES:
+            raise ValueError(
+                f"thermal_mode invalido '{thermal_clean}'. Validos: {', '.join(VALID_THERMAL_MODES)}"
+            )
+
+        effective_game_profile_id = game_profile_id
+        if preset is not None:
+            preset_clean = preset.strip().lower()
+            if preset_clean not in PRESET_TO_GAME_PROFILE:
+                raise ValueError(
+                    f"preset invalido '{preset_clean}'. Validos: {', '.join(VALID_PRESETS)}"
+                )
+            if not effective_game_profile_id:
+                effective_game_profile_id = PRESET_TO_GAME_PROFILE[preset_clean]
+
         raw_hw = hw_profiles[chosen_id]
         upscaler_cfg = dict(raw_hw.get("upscaler") or {})
         frame_cfg = dict(raw_hw.get("frame_pacing") or {})
@@ -112,31 +136,74 @@ class ProfileEngine:
         render_cfg = dict(raw_hw.get("default_render") or {"width": 1280, "height": 720})
         target_cfg = dict(raw_hw.get("target_display") or {"width": hw.monitor.width, "height": hw.monitor.height})
 
-        scale_mode = str(upscaler_cfg.get("scale_mode") or "fsr1").lower()
-        sharpness = float(upscaler_cfg.get("sharpness", 0.4))
-        hotkey = str(upscaler_cfg.get("hotkey") or "Win+Shift+A")
+        scale_mode = str(upscaler_cfg.get("scale_mode") or "nis").lower()
+        sharpness = float(upscaler_cfg.get("sharpness", 0.35))
+        hotkey = str(upscaler_cfg.get("hotkey") or "Alt+Shift+A")
         vsync = bool(upscaler_cfg.get("vsync", True))
         render_w = int(render_cfg.get("width", 1280))
         render_h = int(render_cfg.get("height", 720))
 
-        notes: list[str] = []
-        resolved_game_id: str | None = None
+        cpu_boost_cap_pct = int(sys_cfg.get("cpu_boost_cap_pct", 80))
+        perf_boost_mode = int(sys_cfg.get("perf_boost_mode", 0))
+        cpu_freq_max_mhz = int(sys_cfg.get("cpu_freq_max_mhz", 2300))
+        intel_gfx_power = int(sys_cfg.get("intel_gfx_power", 1))
+        frame_rate_limiter_enabled = bool(thermal_clean == "cool")
 
-        if game_profile_id:
+        # Aplicar bloque thermal_modes del perfil de hardware si existe
+        thermal_modes_cfg = raw_hw.get("thermal_modes") or {}
+        t_cfg = thermal_modes_cfg.get(thermal_clean) or {}
+        if t_cfg:
+            if t_cfg.get("perf_boost_mode") is not None:
+                perf_boost_mode = int(t_cfg["perf_boost_mode"])
+            if t_cfg.get("cpu_boost_cap_pct") is not None:
+                cpu_boost_cap_pct = int(t_cfg["cpu_boost_cap_pct"])
+            if t_cfg.get("cpu_freq_max_mhz") is not None:
+                cpu_freq_max_mhz = int(t_cfg["cpu_freq_max_mhz"])
+            if t_cfg.get("intel_gfx_power") is not None:
+                intel_gfx_power = int(t_cfg["intel_gfx_power"])
+            if t_cfg.get("scale_mode"):
+                scale_mode = str(t_cfg["scale_mode"]).lower()
+            if t_cfg.get("sharpness") is not None:
+                sharpness = float(t_cfg["sharpness"])
+            if t_cfg.get("frame_rate_limiter_enabled") is not None:
+                frame_rate_limiter_enabled = bool(t_cfg["frame_rate_limiter_enabled"])
+
+        notes: list[str] = []
+        fps_cap, fps_notes = resolve_fps_cap(frame_cfg, hw.monitor)
+        notes.extend(fps_notes)
+
+        resolved_game_id: str | None = None
+        if effective_game_profile_id:
             game_profiles = self.list_game_profiles()
-            if game_profile_id not in game_profiles:
-                raise KeyError(f"Perfil de juego '{game_profile_id}' no encontrado.")
-            gprof = game_profiles[game_profile_id]
-            resolved_game_id = game_profile_id
+            if effective_game_profile_id not in game_profiles:
+                raise KeyError(f"Perfil de juego '{effective_game_profile_id}' no encontrado.")
+            gprof = game_profiles[effective_game_profile_id]
+            resolved_game_id = effective_game_profile_id
+
             g_win = gprof.get("window") or {}
             if g_win.get("width") and g_win.get("height"):
                 render_w = int(g_win["width"])
                 render_h = int(g_win["height"])
+
             g_up = gprof.get("upscaler") or {}
             if g_up.get("scale_mode"):
                 scale_mode = str(g_up["scale_mode"]).lower()
             if g_up.get("sharpness") is not None:
                 sharpness = float(g_up["sharpness"])
+
+            g_fp = gprof.get("frame_pacing") or {}
+            if g_fp.get("fps_cap") is not None:
+                fps_cap = int(g_fp["fps_cap"])
+            elif gprof.get("fps_cap") is not None:
+                fps_cap = int(gprof["fps_cap"])
+
+            if g_fp.get("frame_rate_limiter_enabled") is not None:
+                frame_rate_limiter_enabled = bool(g_fp["frame_rate_limiter_enabled"])
+            elif gprof.get("frame_rate_limiter_enabled") is not None:
+                frame_rate_limiter_enabled = bool(gprof["frame_rate_limiter_enabled"])
+
+            if gprof.get("notes"):
+                notes.append(str(gprof["notes"]))
 
         if scale_mode_override:
             mode_clean = scale_mode_override.strip().lower()
@@ -152,8 +219,12 @@ class ProfileEngine:
         if sharpness_override is not None:
             sharpness = max(0.0, min(1.0, float(sharpness_override)))
 
-        fps_cap, fps_notes = resolve_fps_cap(frame_cfg, hw.monitor)
-        notes.extend(fps_notes)
+        if fps_cap_override is not None:
+            cap_val = int(fps_cap_override)
+            if cap_val < 15 or cap_val > 240:
+                raise ValueError(f"fps_cap invalido ({cap_val}). Debe estar entre 15 y 240.")
+            fps_cap = cap_val
+            frame_rate_limiter_enabled = True
 
         rule = str(sys_cfg.get("dual_channel_ceiling_rule") or "none")
         dual_ceiling = compute_dual_channel_ceiling(hw, rule)
@@ -168,6 +239,13 @@ class ProfileEngine:
                 f"Flex Mode activo: techo Dual-Channel={int(dual_ceiling)} MB, presupuesto sugerido={working_set_budget} MB."
             )
 
+        freq_label = f"{cpu_freq_max_mhz} MHz" if cpu_freq_max_mhz > 0 else "sin limite"
+        notes.append(
+            f"Modo termico '{thermal_clean}': PERFBOOSTMODE={perf_boost_mode}, "
+            f"CPU cap={cpu_boost_cap_pct}%, Freq max={freq_label}, Intel GFX={intel_gfx_power}, "
+            f"Magpie FPS limiter={'ON' if frame_rate_limiter_enabled else 'OFF'} ({fps_cap} FPS)."
+        )
+
         return ResolvedProfile(
             id=chosen_id,
             name=str(raw_hw.get("name") or chosen_id),
@@ -180,10 +258,15 @@ class ProfileEngine:
             target_width=int(hw.monitor.width or target_cfg.get("width", 1920)),
             target_height=int(hw.monitor.height or target_cfg.get("height", 1080)),
             fps_cap=fps_cap,
-            cpu_boost_cap_pct=int(sys_cfg.get("cpu_boost_cap_pct", 90)),
+            cpu_boost_cap_pct=cpu_boost_cap_pct,
             working_set_budget_mb=working_set_budget,
             flex_mode_aware=flex_aware,
             dual_channel_ceiling_mb=dual_ceiling,
+            thermal_mode=thermal_clean,
+            perf_boost_mode=perf_boost_mode,
+            cpu_freq_max_mhz=cpu_freq_max_mhz,
+            intel_gfx_power=intel_gfx_power,
+            frame_rate_limiter_enabled=frame_rate_limiter_enabled,
             raw_profile=raw_hw,
             game_profile_id=resolved_game_id,
             notes=notes,

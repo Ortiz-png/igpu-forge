@@ -41,6 +41,12 @@ class PowerState:
     scheme_name: str | None = None
     procthrottlemax_ac: int | None = None
     procthrottlemax_dc: int | None = None
+    perf_boost_mode_ac: int | None = None
+    perf_boost_mode_dc: int | None = None
+    proc_freq_max_ac: int | None = None
+    proc_freq_max_dc: int | None = None
+    intel_gfx_power_ac: int | None = None
+    intel_gfx_power_dc: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -54,6 +60,12 @@ class PowerState:
             scheme_name=data.get("scheme_name"),
             procthrottlemax_ac=data.get("procthrottlemax_ac"),
             procthrottlemax_dc=data.get("procthrottlemax_dc"),
+            perf_boost_mode_ac=data.get("perf_boost_mode_ac"),
+            perf_boost_mode_dc=data.get("perf_boost_mode_dc"),
+            proc_freq_max_ac=data.get("proc_freq_max_ac"),
+            proc_freq_max_dc=data.get("proc_freq_max_dc"),
+            intel_gfx_power_ac=data.get("intel_gfx_power_ac"),
+            intel_gfx_power_dc=data.get("intel_gfx_power_dc"),
         )
 
 
@@ -119,6 +131,11 @@ class ResolvedProfile:
     working_set_budget_mb: int
     flex_mode_aware: bool
     dual_channel_ceiling_mb: float | None
+    thermal_mode: str = "cool"
+    perf_boost_mode: int = 0
+    cpu_freq_max_mhz: int = 2300
+    intel_gfx_power: int = 1
+    frame_rate_limiter_enabled: bool = True
     raw_profile: dict[str, Any] = field(default_factory=dict)
     game_profile_id: str | None = None
     notes: list[str] = field(default_factory=list)
@@ -128,6 +145,7 @@ class ResolvedProfile:
             "id": self.id,
             "name": self.name,
             "game_profile_id": self.game_profile_id,
+            "thermal_mode": self.thermal_mode,
             "upscaler": {
                 "scale_mode": self.scale_mode,
                 "sharpness": self.sharpness,
@@ -144,9 +162,14 @@ class ResolvedProfile:
             },
             "frame_pacing": {
                 "fps_cap": self.fps_cap,
+                "frame_rate_limiter_enabled": self.frame_rate_limiter_enabled,
             },
             "system_tuning": {
+                "thermal_mode": self.thermal_mode,
                 "cpu_boost_cap_pct": self.cpu_boost_cap_pct,
+                "perf_boost_mode": self.perf_boost_mode,
+                "cpu_freq_max_mhz": self.cpu_freq_max_mhz,
+                "intel_gfx_power": self.intel_gfx_power,
                 "working_set_budget_mb": self.working_set_budget_mb,
                 "flex_mode_aware": self.flex_mode_aware,
                 "dual_channel_ceiling_mb": self.dual_channel_ceiling_mb,

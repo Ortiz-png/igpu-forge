@@ -8,12 +8,12 @@ build/
 .pytest_cache/
 .venv/
 
-# Runtime & vendor artifacts
-vendor/
-state/
-logs/
-telemetry/
-feedback/
+# Runtime & vendor artifacts (anclados a raiz para no ignorar src/igpu_forge/adapters/telemetry/)
+/vendor/
+/state/
+/logs/
+/telemetry/
+/feedback/
 
 # OS
 Thumbs.db

@@ -12,6 +12,7 @@
     { "width": 1920, "height": 1080, "label": "1080p" }
   ],
   "default_render": { "width": 1600, "height": 900 },
+  "default_thermal_mode": "cool",
   "upscaler": {
     "backend": "magpie",
     "scale_mode": "fsr1",
@@ -27,9 +28,41 @@
     "allow_40fps_only_high_refresh_or_vrr": true
   },
   "system_tuning": {
-    "cpu_boost_cap_pct": 98,
+    "cpu_boost_cap_pct": 80,
+    "perf_boost_mode": 0,
+    "cpu_freq_max_mhz": 2300,
+    "intel_gfx_power": 1,
     "working_set_budget_mb": 26624,
     "flex_mode_aware": false,
     "dual_channel_ceiling_rule": "none"
+  },
+  "thermal_modes": {
+    "cool": {
+      "perf_boost_mode": 0,
+      "cpu_boost_cap_pct": 80,
+      "cpu_freq_max_mhz": 2300,
+      "intel_gfx_power": 1,
+      "scale_mode": "nis",
+      "sharpness": 0.35,
+      "frame_rate_limiter_enabled": true
+    },
+    "balanced": {
+      "perf_boost_mode": 3,
+      "cpu_boost_cap_pct": 88,
+      "cpu_freq_max_mhz": 0,
+      "intel_gfx_power": 1,
+      "scale_mode": "fsr1",
+      "sharpness": 0.45,
+      "frame_rate_limiter_enabled": false
+    },
+    "perf": {
+      "perf_boost_mode": 3,
+      "cpu_boost_cap_pct": 95,
+      "cpu_freq_max_mhz": 0,
+      "intel_gfx_power": 2,
+      "scale_mode": "fsr1",
+      "sharpness": 0.45,
+      "frame_rate_limiter_enabled": false
+    }
   }
 }

@@ -521,15 +521,32 @@ def analyze_and_tune(
     latency = str(feedback_data.get("latency", "unknown"))
     thermal = str(feedback_data.get("thermal", "unknown"))
 
-    fps_avg = summary.get("fps_avg")
-    fps_1pct = summary.get("fps_1pct_low")
+    fps_avg = (
+        summary.get("game_fps_avg")
+        if summary.get("game_fps_avg") is not None
+        else summary.get("fps_avg")
+    )
+    fps_1pct = (
+        summary.get("game_fps_1pct_low")
+        if summary.get("game_fps_1pct_low") is not None
+        else summary.get("fps_1pct_low")
+    )
     stutter_frames = int(summary.get("stutter_frames") or 0)
-    display_latency = summary.get("display_latency_avg_ms")
+    display_latency = (
+        summary.get("game_display_latency_avg_ms")
+        if summary.get("game_display_latency_avg_ms") is not None
+        else summary.get("display_latency_avg_ms")
+    )
     gpu_util = summary.get("gpu_util_avg_pct")
+    gpu_util_p95 = summary.get("gpu_util_p95_pct")
     ram_peak = summary.get("ram_peak_mb")
     ceiling_mb = summary.get("dual_channel_ceiling_mb")
     flex_breaches = int(summary.get("flex_mode_breaches") or 0)
     temp_peak = summary.get("temp_peak_c")
+    thermal_sensor_static = bool(summary.get("thermal_sensor_static", False))
+    thermal_load_index = summary.get("thermal_load_index")
+    thermal_state = str(summary.get("thermal_state") or "").upper()
+    primary_game = summary.get("primary_game")
 
     cur_w, cur_h = _get_render_resolution(next_profile)
     max_w, max_h = _get_target_resolution(next_profile)
@@ -551,9 +568,9 @@ def analyze_and_tune(
     has_flex_issue = flex_breaches > 0 or ram_near_ceiling
     has_fluency_issue = fluency in ("stutter", "low") or stutter_frames >= 5
 
-    if has_flex_issue and (fluency in ("stutter", "low") or stutter_frames > 0):
+    if has_flex_issue and (fluency in ("stutter", "low") or stutter_frames > 0 or flex_breaches >= 5):
         hypotheses.append(
-            "Tirones correlacionados con desbordamiento de la zona dual-channel "
+            "Tirones o perdida de ancho de banda correlacionados con desbordamiento de la zona dual-channel "
             f"(flex_mode_breaches={flex_breaches}, ram_peak_mb={ram_peak}): "
             "el sistema invade el segmento single-channel y recorta a la mitad el ancho de banda de la iGPU."
         )
@@ -789,13 +806,36 @@ def analyze_and_tune(
                 )
                 cur_w, cur_h = new_w, new_h
 
-    # 4. Thermal / acoustic headroom
-    high_temp = temp_peak is not None and float(temp_peak) >= 85.0
-    if thermal == "hot" or high_temp:
-        hypotheses.append(
-            "Temperatura o ruido de ventilador elevados por TDP compartido CPU+iGPU "
-            f"(temp_peak_c={temp_peak}): recortar el boost maximo de CPU libera margen termico para la iGPU."
+    # 4. Thermal / acoustic headroom (real temp or thermal_load_index when ACPI is static)
+    high_temp = (
+        temp_peak is not None
+        and not thermal_sensor_static
+        and float(temp_peak) >= 85.0
+    )
+    high_thermal_load = (
+        (thermal_load_index is not None and float(thermal_load_index) >= 75.0)
+        or thermal_state in ("CALIENTE", "SATURADO")
+    )
+    heavy_game_load = (
+        (fps_avg is not None and float(fps_avg) < 40.0)
+        or (gpu_util_p95 is not None and float(gpu_util_p95) >= 92.0)
+        or (gpu_util is not None and float(gpu_util) >= 88.0)
+        or thermal_state == "SATURADO"
+    )
+    recommended_flags: list[str] = []
+
+    if thermal == "hot" or high_temp or high_thermal_load:
+        thermal_detail = (
+            f"thermal_load_index={thermal_load_index}, thermal_state={thermal_state or 'N/D'}"
+            if (thermal_sensor_static or thermal_load_index is not None)
+            else f"temp_peak_c={temp_peak}"
         )
+        hypotheses.append(
+            "Temperatura, carga termica o ruido de ventilador elevados por TDP compartido CPU+iGPU "
+            f"({thermal_detail}): recortar el boost de CPU, usar `--thermal cool` y escalado NIS "
+            "libera margen termico para la iGPU."
+        )
+        recommended_flags.append("--thermal cool")
         new_cpu_cap = max(70, cpu_boost_cap - 5)
         if new_cpu_cap != cpu_boost_cap:
             _set_cpu_boost_cap(next_profile, new_cpu_cap)
@@ -808,6 +848,59 @@ def analyze_and_tune(
                 }
             )
             cpu_boost_cap = new_cpu_cap
+
+        if isinstance(next_profile.get("system_tuning"), dict) and (
+            thermal == "hot" or thermal_state == "SATURADO"
+        ):
+            prev_boost_mode = next_profile["system_tuning"].get("perf_boost_mode")
+            if prev_boost_mode != 0:
+                next_profile["system_tuning"]["perf_boost_mode"] = 0
+                adjustments.append(
+                    {
+                        "parameter": "system_tuning.perf_boost_mode",
+                        "from": prev_boost_mode,
+                        "to": 0,
+                        "reason": "Desactivar Turbo Boost agresivo (--thermal cool) para reducir calor y ventilador.",
+                    }
+                )
+
+        if scale_mode == "fsr1" and (thermal == "hot" or thermal_state == "SATURADO"):
+            new_sharp = min(sharpness, 0.35)
+            _set_upscaler_settings(next_profile, scale_mode="nis", sharpness=new_sharp)
+            adjustments.append(
+                {
+                    "parameter": "upscaler.scale_mode",
+                    "from": scale_mode,
+                    "to": "nis",
+                    "reason": "Cambiar FSR 1.0 (2 pases) a NIS (1 pase) para reducir carga termica de la iGPU.",
+                }
+            )
+            scale_mode = "nis"
+            sharpness = new_sharp
+
+        _add_note(
+            next_profile,
+            "Usar `--thermal cool` y escalador NIS (1 pase) para mantener la laptop mas fresca y silenciosa.",
+        )
+
+        if heavy_game_load:
+            recommended_flags.append("--preset heavy")
+            game_label = f" ({primary_game})" if primary_game else ""
+            hypotheses.append(
+                f"Juego exigente con carga pesada{game_label} "
+                f"(game_fps_avg={fps_avg}, gpu_util={gpu_util}%, thermal_state={thermal_state or 'N/D'}): "
+                "se recomienda ejecutar con `--thermal cool --preset heavy`."
+            )
+            _add_note(
+                next_profile,
+                "Para juegos AAA pesados saturados usar: `igpu-forge.cmd start --thermal cool --preset heavy`.",
+            )
+
+    recommended_command = (
+        "igpu-forge.cmd start " + " ".join(recommended_flags)
+        if recommended_flags
+        else "igpu-forge.cmd start"
+    )
 
     if not hypotheses:
         hypotheses.append(
@@ -831,6 +924,7 @@ def analyze_and_tune(
         "telemetry_summary": summary or None,
         "hypotheses": hypotheses,
         "recommended_adjustments": adjustments,
+        "recommended_command": recommended_command,
         "next_profile_override": next_profile,
         "report_path": str(report_file),
     }

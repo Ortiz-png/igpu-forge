@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from igpu_forge.adapters.telemetry import (
     MangoHudCollector,
@@ -19,7 +21,12 @@ from igpu_forge.adapters.telemetry import (
 )
 from igpu_forge.core.contracts import TelemetryCollector
 from igpu_forge.core.feedback_engine import analyze_and_tune, parse_human_feedback
-from igpu_forge.core.telemetry_bus import TelemetryBus, load_latest_summary
+from igpu_forge.core.telemetry_bus import (
+    TelemetryBus,
+    analyze_jsonl_file,
+    load_latest_summary,
+)
+from igpu_forge.core.thermal_governor import ThermalGovernor, compute_thermal_load
 
 
 def _make_reference_profile() -> dict:
@@ -179,6 +186,172 @@ class TestTelemetryBus(unittest.TestCase):
             self.assertEqual(summary["sample_count"], 100)
             self.assertEqual(summary["frame_sample_count"], 100)
 
+    def test_primary_game_isolation_and_enriched_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bus = TelemetryBus(
+                session_id="sess_sotf",
+                telemetry_dir=Path(tmpdir),
+                dual_channel_ceiling_mb=16384.0,
+            )
+            base_ts = 1_798_250_000_000
+
+            # Desktop noise: dwm.exe with huge idle frametimes + brave.exe + Magpie.exe
+            for i in range(40):
+                bus.publish(
+                    {
+                        "ts_ms": base_ts + i * 50,
+                        "source": "presentmon",
+                        "process_name": "dwm.exe",
+                        "frametime_ms": 250.0,
+                        "gpu_busy_ms": 1.2,
+                        "display_latency_ms": 15.0,
+                    }
+                )
+            for i in range(25):
+                bus.publish(
+                    {
+                        "ts_ms": base_ts + i * 50,
+                        "source": "presentmon",
+                        "process_name": "brave.exe",
+                        "frametime_ms": 180.0,
+                        "gpu_busy_ms": 2.0,
+                        "display_latency_ms": 18.0,
+                    }
+                )
+            for i in range(15):
+                bus.publish(
+                    {
+                        "ts_ms": base_ts + i * 50,
+                        "source": "presentmon",
+                        "process_name": "Magpie.exe",
+                        "frametime_ms": 33.3,
+                        "gpu_busy_ms": 4.0,
+                        "display_latency_ms": 20.0,
+                    }
+                )
+
+            # Actual game: SonsOfTheForest.exe at ~27 FPS (37 ms frametime)
+            for i in range(60):
+                bus.publish(
+                    {
+                        "ts_ms": base_ts + 2000 + i * 37,
+                        "source": "presentmon",
+                        "process_name": "SonsOfTheForest.exe",
+                        "frametime_ms": 37.0 if i < 58 else 50.0,
+                        "gpu_busy_ms": 35.5,
+                        "cpu_busy_ms": 18.0,
+                        "display_latency_ms": 46.0,
+                    }
+                )
+
+            # WinPerf samples with frozen 27.85 C ACPI temp, high GPU/CPU, Flex Mode breach, self-overhead
+            for i in range(6):
+                bus.publish(
+                    {
+                        "ts_ms": base_ts + 2000 + i * 500,
+                        "source": "win_perf",
+                        "process_name": "SonsOfTheForest.exe",
+                        "gpu_util_pct": 94.0 + (i % 4),
+                        "cpu_util_pct": 62.0,
+                        "cpu_freq_pct": 118.0 + i,
+                        "ram_used_mb": 17500.0 + i * 100,
+                        "temp_c": 27.85,
+                        "thermal_sensor_static": True,
+                        "tool_ram_mb": 22.5,
+                        "tool_cpu_pct": 0.15,
+                    }
+                )
+
+            summary = bus.summarize()
+            self.assertEqual(summary["primary_game"], "SonsOfTheForest.exe")
+            self.assertIsNotNone(summary["game_fps_avg"])
+            self.assertGreater(summary["game_fps_avg"], 25.0)
+            self.assertLess(summary["game_fps_avg"], 28.0)
+            # Isolated game FPS must be used for fps_avg and must beat distorted all_processes_fps_avg
+            self.assertEqual(summary["fps_avg"], summary["game_fps_avg"])
+            self.assertEqual(summary["fps_1pct_low"], summary["game_fps_1pct_low"])
+            self.assertLess(summary["all_processes_fps_avg"], summary["game_fps_avg"])
+            self.assertIn("SonsOfTheForest.exe", summary["per_process"])
+            self.assertIn("dwm.exe", summary["per_process"])
+            self.assertIn("brave.exe", summary["per_process"])
+            self.assertAlmostEqual(summary["game_gpu_busy_avg_ms"], 35.5, places=1)
+            self.assertAlmostEqual(summary["game_display_latency_avg_ms"], 46.0, places=1)
+            self.assertTrue(summary["thermal_sensor_static"])
+            self.assertGreaterEqual(summary["thermal_load_index"], 85.0)
+            self.assertEqual(summary["thermal_state"], "SATURADO")
+            self.assertGreaterEqual(summary["gpu_util_p95_pct"], 96.0)
+            self.assertAlmostEqual(summary["cpu_util_avg_pct"], 62.0, places=1)
+            self.assertGreater(summary["cpu_freq_peak_pct"], 120.0)
+            self.assertAlmostEqual(summary["tool_ram_avg_mb"], 22.5, places=1)
+            self.assertAlmostEqual(summary["tool_cpu_avg_pct"], 0.15, places=2)
+
+            # Verify analyze_jsonl_file matches summarize() on recorded file
+            replayed = analyze_jsonl_file(bus.jsonl_path, dual_channel_ceiling_mb=16384.0)
+            self.assertEqual(replayed["primary_game"], "SonsOfTheForest.exe")
+            self.assertEqual(replayed["game_fps_avg"], summary["game_fps_avg"])
+            self.assertEqual(replayed["fps_1pct_low"], summary["fps_1pct_low"])
+            self.assertEqual(replayed["thermal_state"], summary["thermal_state"])
+            self.assertTrue(replayed["thermal_sensor_static"])
+
+    def test_snapshot_live_rolling_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bus = TelemetryBus("live_win", Path(tmpdir), dual_channel_ceiling_mb=16384.0)
+            t0 = 1_798_260_000_000
+
+            # Older frames at t0 (~20 FPS, 50 ms) — should fall outside 5 s window once t0 + 10s arrives
+            for i in range(20):
+                bus.publish(
+                    {
+                        "ts_ms": t0 + i * 50,
+                        "source": "presentmon",
+                        "process_name": "Hades.exe",
+                        "frametime_ms": 50.0,
+                        "gpu_busy_ms": 30.0,
+                    }
+                )
+
+            # Recent frames at t0 + 10s (~60 FPS, 16.67 ms)
+            t_recent = t0 + 10_000
+            for i in range(30):
+                bus.publish(
+                    {
+                        "ts_ms": t_recent + i * 16,
+                        "source": "presentmon",
+                        "process_name": "Hades.exe",
+                        "frametime_ms": 16.67,
+                        "gpu_busy_ms": 11.5,
+                    }
+                )
+            bus.publish(
+                {
+                    "ts_ms": t_recent + 500,
+                    "source": "win_perf",
+                    "process_name": "Hades.exe",
+                    "gpu_util_pct": 55.0,
+                    "cpu_util_pct": 32.0,
+                    "cpu_freq_pct": 92.0,
+                    "ram_used_mb": 12400.0,
+                    "temp_c": 27.85,
+                    "thermal_sensor_static": True,
+                    "tool_ram_mb": 21.0,
+                    "tool_cpu_pct": 0.08,
+                }
+            )
+
+            snap = bus.snapshot_live()
+            self.assertEqual(snap["primary_game"], "Hades.exe")
+            self.assertAlmostEqual(snap["game_fps_live"], 60.0, delta=0.5)
+            self.assertAlmostEqual(snap["game_gpu_busy_ms"], 11.5, places=1)
+            self.assertAlmostEqual(snap["gpu_util_pct"], 55.0, places=1)
+            self.assertAlmostEqual(snap["cpu_util_pct"], 32.0, places=1)
+            self.assertAlmostEqual(snap["cpu_freq_pct"], 92.0, places=1)
+            self.assertAlmostEqual(snap["ram_used_mb"], 12400.0, places=1)
+            self.assertTrue(snap["in_dual_channel_zone"])
+            self.assertTrue(snap["thermal_sensor_static"])
+            self.assertEqual(snap["thermal_state"], "TIBIO")
+            self.assertAlmostEqual(snap["tool_ram_mb"], 21.0, places=1)
+            self.assertEqual(snap["sample_count"], 51)
+
 
 class TestCollectors(unittest.TestCase):
     def test_protocol_conformance_and_stubs(self) -> None:
@@ -201,35 +374,53 @@ class TestCollectors(unittest.TestCase):
         collector = WinPerfCollector(dual_channel_ceiling_mb=16384.0, interval_s=0.3)
         self.assertTrue(collector.is_available())
 
-        # Synchronous live capture
-        sample = collector.collect_once(force_cim=True)
-        self.assertEqual(sample["source"], "win_perf")
-        self.assertIsNotNone(sample["ram_used_mb"])
-        self.assertGreater(sample["ram_used_mb"], 256.0)
-        self.assertIsInstance(sample["in_dual_channel_zone"], bool)
-        if sample["temp_c"] is not None:
-            self.assertGreater(sample["temp_c"], 5.0)
-            self.assertLess(sample["temp_c"], 120.0)
-        if sample["gpu_util_pct"] is not None:
+        try:
+            # Verify zero-fork: subprocess.run / subprocess.Popen must NEVER be invoked
+            with mock.patch.object(
+                subprocess, "run", side_effect=AssertionError("WinPerfCollector must not fork subprocess.run")
+            ), mock.patch.object(
+                subprocess, "Popen", side_effect=AssertionError("WinPerfCollector must not fork subprocess.Popen")
+            ):
+                sample = collector.collect_once(force_cim=True)
+
+            self.assertEqual(collector.pdh_error_count, 0, f"Unexpected PDH error: {collector.last_pdh_error}")
+            self.assertEqual(sample["source"], "win_perf")
+            self.assertIsNotNone(sample["ram_used_mb"])
+            self.assertGreater(sample["ram_used_mb"], 256.0)
+            self.assertIsInstance(sample["in_dual_channel_zone"], bool)
+            self.assertIsNotNone(sample["gpu_util_pct"])
             self.assertGreaterEqual(sample["gpu_util_pct"], 0.0)
             self.assertLessEqual(sample["gpu_util_pct"], 100.0)
+            self.assertIsNotNone(sample["cpu_util_pct"])
+            self.assertGreaterEqual(sample["cpu_util_pct"], 0.0)
+            self.assertLessEqual(sample["cpu_util_pct"], 100.0)
+            self.assertIsNotNone(sample["cpu_freq_pct"])
+            self.assertGreater(sample["cpu_freq_pct"], 0.0)
+            self.assertIsNotNone(sample["tool_ram_mb"])
+            self.assertGreater(sample["tool_ram_mb"], 5.0)
+            self.assertIsNotNone(sample["tool_cpu_pct"])
+            self.assertGreaterEqual(sample["tool_cpu_pct"], 0.0)
+            self.assertIsInstance(sample["thermal_sensor_static"], bool)
+            if sample["temp_c"] is not None:
+                self.assertGreater(sample["temp_c"], 5.0)
+                self.assertLess(sample["temp_c"], 120.0)
 
-        # Background thread start/stop
-        received: list[dict] = []
-        event = threading.Event()
+            # Background thread start/stop
+            received: list[dict] = []
+            event = threading.Event()
 
-        def on_sample(item: dict) -> None:
-            received.append(item)
-            event.set()
+            def on_sample(item: dict) -> None:
+                received.append(item)
+                event.set()
 
-        collector.start(target_process=None, on_sample=on_sample)
-        try:
+            collector.start(target_process=None, on_sample=on_sample)
             self.assertTrue(event.wait(timeout=5.0), "WinPerfCollector did not emit a live sample in time")
+            self.assertEqual(collector.pdh_error_count, 0)
+            self.assertGreaterEqual(len(received), 1)
+            self.assertGreater(received[0]["ram_used_mb"], 256.0)
+            self.assertIsNotNone(received[0]["tool_ram_mb"])
         finally:
             collector.stop()
-
-        self.assertGreaterEqual(len(received), 1)
-        self.assertGreater(received[0]["ram_used_mb"], 256.0)
 
 
 class TestFeedbackEngine(unittest.TestCase):
@@ -356,6 +547,180 @@ class TestFeedbackEngine(unittest.TestCase):
             self.assertEqual(tuned["system_tuning"]["cpu_boost_cap_pct"], 83)
             saved = json.loads(Path(result["report_path"]).read_text(encoding="utf-8"))
             self.assertEqual(saved["next_profile_override"]["system_tuning"]["cpu_boost_cap_pct"], 83)
+
+    def test_hot_feedback_with_static_acpi_recommends_cool_nis_and_heavy(self) -> None:
+        profile = _make_reference_profile()
+        feedback = parse_human_feedback(
+            "Fluidez: con tirones\nImagen: nítida\nLatencia: normal\nTérmica: muy caliente y ventilador fuerte"
+        )
+        summary = {
+            "primary_game": "SonsOfTheForest.exe",
+            "game_fps_avg": 26.5,
+            "game_fps_1pct_low": 14.0,
+            "fps_avg": 26.5,
+            "fps_1pct_low": 14.0,
+            "stutter_frames": 30,
+            "flex_mode_breaches": 120,
+            "ram_peak_mb": 20500.0,
+            "dual_channel_ceiling_mb": 16384.0,
+            "gpu_util_avg_pct": 92.0,
+            "gpu_util_p95_pct": 99.0,
+            "temp_peak_c": 27.85,
+            "thermal_sensor_static": True,
+            "thermal_load_index": 91.5,
+            "thermal_state": "SATURADO",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = analyze_and_tune(feedback, summary, profile, Path(tmpdir))
+            tuned = result["next_profile_override"]
+            self.assertEqual(tuned["upscaler"]["scale_mode"], "nis")
+            self.assertEqual(tuned["system_tuning"]["cpu_boost_cap_pct"], 83)
+            self.assertEqual(tuned["system_tuning"]["perf_boost_mode"], 0)
+            self.assertIn("--thermal cool", result["recommended_command"])
+            self.assertIn("--preset heavy", result["recommended_command"])
+
+
+class TestThermalGovernor(unittest.TestCase):
+    def test_compute_thermal_load_states_and_static_sensor(self) -> None:
+        idx_cold, state_cold = compute_thermal_load(5.0, 2.0, 6.0, 55.0, 27.85, temp_static=True)
+        self.assertLess(idx_cold, 35.0)
+        self.assertEqual(state_cold, "FRIO")
+
+        idx_warm, state_warm = compute_thermal_load(55.0, 15.0, 40.0, 90.0, 27.85, temp_static=True)
+        self.assertGreaterEqual(idx_warm, 35.0)
+        self.assertLess(idx_warm, 65.0)
+        self.assertEqual(state_warm, "TIBIO")
+
+        idx_hot, state_hot = compute_thermal_load(82.0, 24.0, 55.0, 105.0, 27.85, temp_static=True)
+        self.assertGreaterEqual(idx_hot, 65.0)
+        self.assertLess(idx_hot, 85.0)
+        self.assertEqual(state_hot, "CALIENTE")
+
+        # Static 27.85 C must NOT drag down saturated GPU/CPU load
+        idx_sat, state_sat = compute_thermal_load(96.0, 38.0, 65.0, 118.0, 27.85, temp_static=True)
+        self.assertGreaterEqual(idx_sat, 85.0)
+        self.assertEqual(state_sat, "SATURADO")
+
+        # Live high temp reinforces index when temp_static=False
+        idx_live, state_live = compute_thermal_load(65.0, 18.0, 45.0, 95.0, 92.0, temp_static=False)
+        self.assertGreaterEqual(idx_live, 85.0)
+        self.assertEqual(state_live, "SATURADO")
+
+    def test_governor_step_down_sustained_cooldown_max_and_floor(self) -> None:
+        now = [100.0]
+        applied: list[dict] = []
+
+        def fake_clock() -> float:
+            return now[0]
+
+        def on_step_down(payload: dict) -> dict:
+            applied.append(dict(payload))
+            return {"ok": True, "applied": payload}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            events_file = Path(tmpdir) / "governor_events.jsonl"
+            gov = ThermalGovernor(
+                initial_boost_cap_pct=78,
+                initial_perf_boost_mode=1,
+                on_step_down=on_step_down,
+                events_path=events_file,
+                sustained_seconds=20.0,
+                cooldown_seconds=60.0,
+                clock=fake_clock,
+            )
+
+            hot_snap = {"thermal_load_index": 84.0, "thermal_state": "CALIENTE", "in_dual_channel_zone": True}
+
+            # At t=100 (0s sustained) and t=115 (15s sustained) -> no step-down yet
+            self.assertIsNone(gov.evaluate(hot_snap))
+            now[0] = 115.0
+            self.assertIsNone(gov.evaluate(hot_snap))
+
+            # At t=121 (21s sustained) -> Step-down #1: 78 -> 73, perf_boost_mode=0
+            now[0] = 121.0
+            ev1 = gov.evaluate(hot_snap)
+            self.assertIsNotNone(ev1)
+            assert ev1 is not None
+            self.assertEqual(ev1["event"], "THERMAL_STEP_DOWN")
+            self.assertEqual(ev1["to"], {"cpu_boost_cap_pct": 73, "perf_boost_mode": 0})
+            self.assertEqual(len(applied), 1)
+
+            # During cooldown (t=150, only 29s since step #1) -> blocked
+            now[0] = 150.0
+            self.assertIsNone(gov.evaluate(hot_snap))
+
+            # After cooldown (t=185, 64s since step #1) -> Step-down #2: 73 -> 70 (clamped to floor 70!)
+            now[0] = 185.0
+            ev2 = gov.evaluate(hot_snap)
+            self.assertIsNotNone(ev2)
+            assert ev2 is not None
+            self.assertEqual(ev2["event"], "THERMAL_STEP_DOWN")
+            self.assertEqual(ev2["to"], {"cpu_boost_cap_pct": 70, "perf_boost_mode": 0})
+            self.assertEqual(gov.current_boost_cap_pct, 70)
+            self.assertEqual(gov.step_down_count, 2)
+
+            # Max 2 step-downs reached -> t=300 must NOT step down again
+            now[0] = 300.0
+            self.assertIsNone(gov.evaluate(hot_snap))
+            self.assertEqual(len(applied), 2)
+
+            # Flex Mode breach event with cooldown
+            breach_snap = {
+                "thermal_load_index": 50.0,
+                "thermal_state": "TIBIO",
+                "in_dual_channel_zone": False,
+                "ram_used_mb": 19200.0,
+                "dual_channel_ceiling_mb": 16384.0,
+                "primary_game": "SonsOfTheForest.exe",
+            }
+            ev_flex = gov.evaluate(breach_snap)
+            self.assertIsNotNone(ev_flex)
+            assert ev_flex is not None
+            self.assertEqual(ev_flex["event"], "FLEX_MODE_BREACH")
+            # Blocked during cooldown
+            now[0] = 320.0
+            self.assertIsNone(gov.evaluate(breach_snap))
+
+            # Events persisted as JSONL
+            lines = events_file.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 3)
+
+    def test_build_and_save_diagnosis_heavy_aaa(self) -> None:
+        gov = ThermalGovernor(initial_boost_cap_pct=88, initial_perf_boost_mode=1)
+        summary = {
+            "session_id": "sess-sotf",
+            "primary_game": "SonsOfTheForest.exe",
+            "game_fps_avg": 26.8,
+            "game_fps_1pct_low": 15.2,
+            "game_gpu_busy_avg_ms": 38.4,
+            "gpu_util_avg_pct": 88.5,
+            "gpu_util_p95_pct": 98.5,
+            "cpu_util_avg_pct": 58.0,
+            "cpu_freq_avg_pct": 112.0,
+            "cpu_freq_peak_pct": 128.0,
+            "ram_avg_mb": 18770.0,
+            "ram_peak_mb": 20922.0,
+            "dual_channel_ceiling_mb": 16384.0,
+            "flex_mode_breaches": 627,
+            "temp_peak_c": 27.85,
+            "thermal_sensor_static": True,
+            "thermal_load_index": 91.2,
+            "thermal_state": "SATURADO",
+            "tool_ram_avg_mb": 24.0,
+            "tool_cpu_avg_pct": 0.12,
+        }
+        diagnosis = gov.build_diagnosis(summary, _make_reference_profile())
+        self.assertEqual(diagnosis["bottleneck"], "FLEX_MODE_RAM_AND_GPU")
+        self.assertEqual(diagnosis["recommended_command"], "igpu-forge.cmd start --thermal cool --preset heavy")
+        self.assertTrue(diagnosis["thermal_sensor_static"])
+        self.assertGreaterEqual(len(diagnosis["findings"]), 3)
+        self.assertGreaterEqual(len(diagnosis["next_actions"]), 2)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = gov.save_diagnosis(diagnosis, Path(tmpdir) / "diagnosis.json")
+            self.assertTrue(out_path.is_file())
+            loaded = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["bottleneck"], "FLEX_MODE_RAM_AND_GPU")
 
 
 if __name__ == "__main__":

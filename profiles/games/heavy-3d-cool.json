@@ -1,0 +1,24 @@
+{
+  "id": "heavy-3d-cool",
+  "name": "3D Pesado / AAA HDRP Modo Frio (648p -> 1080p @ 30 FPS)",
+  "process_names": ["SonsOfTheForest.exe"],
+  "notes": "Receta optimizada para juegos 3D AAA/HDRP pesados en iGPU de laptop: reduce carga GPU y calor con 1152x648 (alternativa 1280x720), NIS 1 pase FP16, cap 30 FPS en Magpie y Modo Frio.",
+  "thermal_mode": "cool",
+  "window": {
+    "mode": "windowed",
+    "width": 1152,
+    "height": 648,
+    "alternative_width": 1280,
+    "alternative_height": 720,
+    "resize_via_win32": false
+  },
+  "upscaler": {
+    "scale_mode": "nis",
+    "sharpness": 0.35
+  },
+  "frame_pacing": {
+    "fps_cap": 30,
+    "frame_rate_limiter_enabled": true
+  },
+  "config_patches": []
+}

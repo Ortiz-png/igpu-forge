@@ -23,13 +23,17 @@ from igpu_forge.adapters.factory import (
 from igpu_forge.adapters.upscaler.magpie import MagpieUpscalerAdapter
 from igpu_forge.core.config_patcher import atomic_write_text
 from igpu_forge.core.probe import detect_hardware
-from igpu_forge.core.profile_engine import ProfileEngine, VALID_SCALE_MODES
+from igpu_forge.core.profile_engine import (
+    ProfileEngine,
+    VALID_PRESETS,
+    VALID_SCALE_MODES,
+    VALID_THERMAL_MODES,
+)
 from igpu_forge.core.transaction import TransactionManager
 
 
 def resolve_repo_root() -> Path:
     """Ubica la raiz del proyecto (contiene profiles/ y scripts/)."""
-    # src/igpu_forge/cli.py -> parents[2] es la raiz del repositorio
     candidate = Path(__file__).resolve().parents[2]
     if (candidate / "profiles").exists():
         return candidate
@@ -44,11 +48,159 @@ def _print_header(title: str) -> None:
     print(f"\n=== {title} ===")
 
 
+def _fmt_opt(val: Any, suffix: str = "", digits: int = 1, fallback: str = "--") -> str:
+    if val is None:
+        return fallback
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    if digits == 0:
+        return f"{int(round(num))}{suffix}"
+    return f"{num:.{digits}f}{suffix}"
+
+
+def _format_live_line(
+    live: dict[str, Any],
+    governor_cap_pct: int,
+    governor_steps: int,
+    target_process: str | None,
+) -> str:
+    game = live.get("primary_game") or target_process or "Esperando juego"
+    if len(str(game)) > 20:
+        game = str(game)[:17] + "..."
+
+    fps_live = _fmt_opt(live.get("game_fps_live"), digits=1)
+    fps_1p = _fmt_opt(live.get("game_fps_1pct_low"), digits=1)
+    gpu_pct = _fmt_opt(live.get("gpu_util_pct"), suffix="%", digits=0)
+    gpu_busy = _fmt_opt(live.get("game_gpu_busy_ms"), suffix="ms", digits=1)
+    cpu_pct = _fmt_opt(live.get("cpu_util_pct"), suffix="%", digits=0)
+    cpu_freq = _fmt_opt(live.get("cpu_freq_pct"), suffix="%", digits=0)
+
+    ram_mb = live.get("ram_used_mb")
+    ceil_mb = live.get("dual_channel_ceiling_mb")
+    in_dc = live.get("in_dual_channel_zone")
+    if ram_mb is not None and ceil_mb is not None and float(ceil_mb) > 0:
+        ram_gb = float(ram_mb) / 1024.0
+        ceil_gb = float(ceil_mb) / 1024.0
+        dc_tag = "OK" if in_dc is not False else "FLEX!"
+        ram_str = f"{ram_gb:.1f}/{ceil_gb:.0f}GB[{dc_tag}]"
+    elif ram_mb is not None:
+        ram_str = f"{float(ram_mb) / 1024.0:.1f}GB"
+    else:
+        ram_str = "--"
+
+    thermal_state = str(live.get("thermal_state") or "N/D")
+    thermal_idx = _fmt_opt(live.get("thermal_load_index"), digits=0)
+    gov_str = f"Cap:{governor_cap_pct}%(-{governor_steps})"
+
+    tool_ram = _fmt_opt(live.get("tool_ram_mb"), suffix="MB", digits=0)
+    tool_cpu = _fmt_opt(live.get("tool_cpu_pct"), suffix="%", digits=1)
+
+    return (
+        f"[LIVE] {game} | FPS {fps_live} (1% {fps_1p}) | "
+        f"GPU {gpu_pct} ({gpu_busy}) | CPU {cpu_pct} @{cpu_freq} | "
+        f"RAM {ram_str} | Term {thermal_state}({thermal_idx}) {gov_str} | "
+        f"Forge {tool_ram}/{tool_cpu}"
+    )
+
+
+def _print_flex_mode_preflight(platform: Any, profile: Any) -> None:
+    """Advierte si la RAM previa al juego amenaza el techo Dual-Channel Flex Mode (nunca cierra procesos)."""
+    if not getattr(profile, "flex_mode_aware", False):
+        return
+    ceiling_mb = getattr(profile, "dual_channel_ceiling_mb", None)
+    if not ceiling_mb or float(ceiling_mb) <= 0:
+        return
+
+    mem_info: dict[str, Any] = {}
+    if hasattr(platform, "get_memory_usage_mb"):
+        try:
+            mem_info = platform.get_memory_usage_mb() or {}
+        except Exception:
+            mem_info = {}
+
+    used_mb = mem_info.get("used_mb")
+    if used_mb is None:
+        return
+
+    used_mb_f = float(used_mb)
+    ceiling_f = float(ceiling_mb)
+    projected_game_mb = 4096.0
+    threat_threshold_mb = max(ceiling_f - projected_game_mb, ceiling_f * 0.62)
+
+    if used_mb_f < threat_threshold_mb:
+        print(
+            f"[PREFLIGHT RAM] Uso actual: {used_mb_f / 1024.0:.1f} GB / {ceiling_f / 1024.0:.1f} GB "
+            "Dual-Channel (margen saludable para Flex Mode)."
+        )
+        return
+
+    _print_header("Preflight RAM Flex Mode (aviso preventivo)")
+    pct = (used_mb_f / ceiling_f) * 100.0
+    print(
+        f"RAM usada ahora : {used_mb_f:.0f} MB ({used_mb_f / 1024.0:.1f} GB) vs techo Dual-Channel "
+        f"{ceiling_f:.0f} MB ({ceiling_f / 1024.0:.1f} GB) [{pct:.0f}%]."
+    )
+    print(
+        "Aviso           : Al abrir un juego 3D (+4 a 8 GB), la RAM puede cruzar 16 GB y caer a "
+        "zona single-channel (perdida de ancho de banda iGPU y tirones)."
+    )
+
+    consumers: list[dict[str, Any]] = []
+    if hasattr(platform, "get_top_ram_consumers"):
+        try:
+            consumers = platform.get_top_ram_consumers(limit=3) or []
+        except Exception:
+            consumers = []
+
+    if consumers:
+        print("Procesos pesados en fondo (sugerencia opcional; igpu-forge NO cierra nada automaticamente):")
+        for idx, item in enumerate(consumers[:3], start=1):
+            name = item.get("name", "unknown")
+            ram_mb = float(item.get("ram_mb") or 0.0)
+            inst = int(item.get("instances") or 1)
+            inst_note = f" ({inst} procesos)" if inst > 1 else ""
+            print(f"  {idx}. {name}{inst_note}: {ram_mb:.0f} MB ({ram_mb / 1024.0:.2f} GB)")
+
+
+def _print_diagnosis_summary(diagnosis: dict[str, Any], diagnosis_path: Path | None = None) -> None:
+    _print_header("Diagnostico tecnico de la sesion")
+    if diagnosis.get("primary_game"):
+        print(f"Juego detectado : {diagnosis.get('primary_game')}")
+    print(f"Cuello botella  : {diagnosis.get('bottleneck', 'N/D')}")
+    print(f"Termica         : {diagnosis.get('thermal_assessment', 'N/D')}")
+    print(f"Flex Mode RAM   : {diagnosis.get('flex_mode_assessment', 'N/D')}")
+
+    findings = diagnosis.get("findings") or []
+    if findings:
+        print("Hallazgos clave:")
+        for item in findings:
+            print(f"  - {item}")
+
+    actions = diagnosis.get("next_actions") or []
+    if actions:
+        print("Acciones sugeridas:")
+        for act in actions:
+            print(f"  - {act}")
+
+    rec_cmd = diagnosis.get("recommended_command")
+    if rec_cmd:
+        print(f"Comando recom.  : {rec_cmd}")
+    if diagnosis_path:
+        print(f"Diagnostico JSON: {diagnosis_path}")
+
+
 def _cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
     platform = create_platform_adapter(repo_root)
     hw = detect_hardware(platform)
     engine = ProfileEngine(repo_root / "profiles")
-    profile = engine.resolve(hw, profile_id=args.profile)
+    profile = engine.resolve(
+        hw,
+        profile_id=args.profile,
+        thermal_mode=args.thermal,
+        preset=args.preset,
+    )
 
     state_dir = repo_root / "state"
     restore_upscaler = create_restore_upscaler_adapter(repo_root)
@@ -81,18 +233,31 @@ def _cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
     dimm_desc = " + ".join(f"{int(d.capacity_mb / 1024)}GB" for d in hw.dimms) if hw.dimms else "N/A"
     print(f"RAM     : {ram_gb:.1f} GB ({dimm_desc}) | topologia={hw.memory_topology} | Flex Mode={hw.flex_mode}")
     if hw.dual_channel_ceiling_mb:
-        print(f"          Techo Dual-Channel: {int(hw.dual_channel_ceiling_mb)} MB ({hw.dual_channel_ceiling_mb / 1024:.1f} GB)")
+        print(
+            f"          Techo Dual-Channel: {int(hw.dual_channel_ceiling_mb)} MB "
+            f"({hw.dual_channel_ceiling_mb / 1024:.1f} GB)"
+        )
     print(f"Monitor : {hw.monitor.width}x{hw.monitor.height} @ {hw.monitor.refresh_rate_hz} Hz")
     print(
         f"Energia : {hw.power.scheme_name or 'N/A'} ({hw.power.scheme_guid or 'N/A'}) "
         f"| PROCTHROTTLEMAX AC={hw.power.procthrottlemax_ac}% DC={hw.power.procthrottlemax_dc}%"
     )
+    print(
+        f"          PERFBOOSTMODE AC={hw.power.perf_boost_mode_ac} DC={hw.power.perf_boost_mode_dc} "
+        f"| PROCFREQMAX AC={hw.power.proc_freq_max_ac} MHz "
+        f"| Intel GFX Power AC={hw.power.intel_gfx_power_ac}"
+    )
 
     _print_header("Perfil recomendado")
-    print(f"Perfil  : {profile.id} ({profile.name})")
+    game_suffix = f" + receta={profile.game_profile_id}" if profile.game_profile_id else ""
+    print(f"Perfil  : {profile.id} ({profile.name}){game_suffix}")
+    print(f"Termico : {profile.thermal_mode.upper()} | PERFBOOSTMODE={profile.perf_boost_mode} | CPU cap={profile.cpu_boost_cap_pct}% | Freq max={profile.cpu_freq_max_mhz} MHz | Intel GFX={profile.intel_gfx_power}")
     print(f"Escalado: {profile.render_width}x{profile.render_height} -> {profile.target_width}x{profile.target_height}")
-    print(f"Upscaler: {profile.scale_mode.upper()} | sharpness={profile.sharpness:.2f} | hotkey={profile.hotkey}")
-    print(f"Tuning  : FPS cap={profile.fps_cap} | CPU boost cap={profile.cpu_boost_cap_pct}% | working-set budget={profile.working_set_budget_mb} MB")
+    print(
+        f"Upscaler: {profile.scale_mode.upper()} | sharpness={profile.sharpness:.2f} | "
+        f"hotkey={profile.hotkey} | FPS limiter={'ON' if profile.frame_rate_limiter_enabled else 'OFF'} ({profile.fps_cap} FPS)"
+    )
+    print(f"Memoria : working-set budget={profile.working_set_budget_mb} MB")
     for note in profile.notes:
         print(f"  * {note}")
 
@@ -161,8 +326,20 @@ def _save_last_session_pointer(state_dir: Path, info: dict[str, Any]) -> None:
     atomic_write_text(state_dir / "last_session.json", json.dumps(info, indent=2, ensure_ascii=False) + "\n")
 
 
+def _write_live_metrics(state_dir: Path, payload: dict[str, Any]) -> None:
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(
+            state_dir / "live_metrics.json",
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        )
+    except Exception:
+        pass
+
+
 def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
     from igpu_forge.core.telemetry_bus import TelemetryBus
+    from igpu_forge.core.thermal_governor import ThermalGovernor
 
     platform = create_platform_adapter(repo_root)
     state_dir = repo_root / "state"
@@ -176,7 +353,7 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         rec = probe_tx.restore(force=True, quiet=False)
         print(f"        Recuperacion previa: {rec.get('status')} ({rec.get('elapsed_ms')} ms)")
 
-    # 2. Deteccion de hardware y seleccion de perfil
+    # 2. Deteccion de hardware y seleccion de perfil (con modo termico, preset y fps cap)
     hw = detect_hardware(platform)
     engine = ProfileEngine(repo_root / "profiles")
     profile = engine.resolve(
@@ -185,7 +362,13 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         game_profile_id=args.game_profile,
         scale_mode_override=args.scale_mode,
         sharpness_override=args.sharpness,
+        thermal_mode=args.thermal,
+        fps_cap_override=args.fps_cap,
+        preset=args.preset,
     )
+
+    # 2.5 Preflight de RAM Flex Mode antes de abrir el juego
+    _print_flex_mode_preflight(platform, profile)
 
     # 3. Auto-bootstrap si falta Magpie o PresentMon (salvo --safe o --no-bootstrap)
     if not safe_mode and not args.no_bootstrap and sys.platform == "win32":
@@ -215,9 +398,26 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         repo_root,
         dual_channel_ceiling_mb=profile.dual_channel_ceiling_mb,
     )
+
+    def _on_thermal_step_down(payload: dict[str, Any]) -> dict[str, Any]:
+        return tx.apply_thermal_step_down(
+            cpu_boost_cap_pct=int(payload.get("cpu_boost_cap_pct", 75)),
+            perf_boost_mode=int(payload.get("perf_boost_mode", 0)),
+        )
+
+    governor = ThermalGovernor(
+        initial_boost_cap_pct=profile.cpu_boost_cap_pct,
+        initial_perf_boost_mode=profile.perf_boost_mode,
+        on_step_down=None if safe_mode else _on_thermal_step_down,
+        events_path=telemetry_dir / f"{session_id}_events.jsonl",
+    )
+
     started_collectors: list[Any] = []
     summary: dict[str, Any] | None = None
     summary_path: Path | None = None
+    diagnosis: dict[str, Any] | None = None
+    diagnosis_path: Path | None = None
+    last_gov_event: dict[str, Any] | None = None
 
     try:
         snapshot = tx.begin_session(
@@ -240,9 +440,18 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
                 print(f"[AVISO] Colector '{getattr(col, 'name', 'unknown')}' no pudo iniciar: {exc}")
 
         _print_header(f"Sesion activa: {session_id}")
-        print(f"Modo           : {'SEGURO (--safe, solo telemetria)' if safe_mode else 'COMPLETO REVERSIBLE'}")
-        print(f"Perfil         : {profile.id} | {profile.render_width}x{profile.render_height} -> {profile.target_width}x{profile.target_height}")
-        print(f"Upscaler       : {upscaler.name} ({profile.scale_mode.upper()}, sharpness={profile.sharpness:.2f})")
+        mode_desc = "SEGURO (--safe, solo telemetria)" if safe_mode else f"COMPLETO REVERSIBLE (termico={profile.thermal_mode.upper()})"
+        print(f"Modo           : {mode_desc}")
+        game_tag = f" | receta={profile.game_profile_id}" if profile.game_profile_id else ""
+        print(f"Perfil         : {profile.id}{game_tag} | {profile.render_width}x{profile.render_height} -> {profile.target_width}x{profile.target_height}")
+        print(
+            f"Upscaler       : {upscaler.name} ({profile.scale_mode.upper()}, sharpness={profile.sharpness:.2f}, "
+            f"FPS limiter={'ON' if profile.frame_rate_limiter_enabled else 'OFF'} @ {profile.fps_cap} FPS)"
+        )
+        print(
+            f"Control termico: PERFBOOSTMODE={profile.perf_boost_mode} | CPU cap={profile.cpu_boost_cap_pct}% | "
+            f"Freq max={profile.cpu_freq_max_mhz} MHz | Intel GFX={profile.intel_gfx_power}"
+        )
         print(f"Telemetria     : {', '.join(getattr(c, 'name', '?') for c in started_collectors) or 'ninguna'}")
         print(f"Proceso target : {args.process or '(cualquier juego en primer plano)'}")
         if snapshot.get("watchdog_pid"):
@@ -256,16 +465,84 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         else:
             print("\nModo seguro activo: no se modifico energia ni se lanzo Magpie. Presiona Ctrl+C para terminar.")
 
-        if args.duration and args.duration > 0:
-            print(f"\nEsperando {args.duration}s (o Ctrl+C para finalizar antes)...")
-            deadline = time.monotonic() + float(args.duration)
-            while time.monotonic() < deadline:
-                remaining = deadline - time.monotonic()
-                time.sleep(min(0.5, max(0.05, remaining)))
+        use_live = not bool(args.no_live)
+        is_tty = bool(sys.stdout.isatty())
+        duration_s = float(args.duration or 0.0)
+        deadline = (time.monotonic() + duration_s) if duration_s > 0 else None
+
+        if deadline is not None:
+            print(f"\nMonitoreando durante {duration_s:.0f}s (Ctrl+C para finalizar antes)...")
         else:
             print("\nSesion en curso... Presiona Ctrl+C para detener y restaurar el sistema.")
-            while True:
-                time.sleep(0.5)
+
+        next_tick = time.monotonic() + 1.0
+        while True:
+            now_m = time.monotonic()
+            if deadline is not None and now_m >= deadline:
+                break
+
+            sleep_until = next_tick if deadline is None else min(next_tick, deadline)
+            sleep_for = max(0.05, min(0.5, sleep_until - now_m))
+            time.sleep(sleep_for)
+
+            now_m = time.monotonic()
+            if now_m < next_tick and (deadline is None or now_m < deadline):
+                continue
+            next_tick = now_m + 1.0
+
+            live = bus.snapshot_live() if hasattr(bus, "snapshot_live") else {}
+            gov_event = governor.evaluate(live)
+            if gov_event is not None:
+                last_gov_event = gov_event
+
+            live_payload = {
+                "session_id": session_id,
+                "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "thermal_mode": profile.thermal_mode,
+                "safe_mode": safe_mode,
+                "governor": {
+                    "current_cpu_boost_cap_pct": governor.current_boost_cap_pct,
+                    "current_perf_boost_mode": governor.current_perf_boost_mode,
+                    "step_down_count": governor.step_down_count,
+                    "last_event": last_gov_event,
+                },
+                "metrics": live,
+            }
+            _write_live_metrics(state_dir, live_payload)
+
+            if use_live:
+                line = _format_live_line(
+                    live,
+                    governor_cap_pct=governor.current_boost_cap_pct,
+                    governor_steps=governor.step_down_count,
+                    target_process=args.process,
+                )
+                if is_tty:
+                    print(f"\r{line:<138}", end="", flush=True)
+                else:
+                    print(line, flush=True)
+
+            if gov_event is not None:
+                ev_type = gov_event.get("event", "EVENT")
+                if is_tty and use_live:
+                    print()
+                if ev_type == "THERMAL_STEP_DOWN":
+                    to_cfg = gov_event.get("to") or {}
+                    print(
+                        f"[GOBERNADOR] Carga termica sostenida ({gov_event.get('thermal_state')} "
+                        f"{gov_event.get('thermal_load_index')}/100) -> "
+                        f"CPU cap={to_cfg.get('cpu_boost_cap_pct')}%, PERFBOOSTMODE={to_cfg.get('perf_boost_mode')}",
+                        flush=True,
+                    )
+                elif ev_type == "FLEX_MODE_BREACH":
+                    print(
+                        f"[GOBERNADOR] ALERTA Flex Mode: RAM={gov_event.get('ram_used_mb')} MB "
+                        f"supero techo {gov_event.get('dual_channel_ceiling_mb')} MB.",
+                        flush=True,
+                    )
+
+        if use_live and is_tty:
+            print()
 
     except KeyboardInterrupt:
         print("\nDetencion solicitada por el usuario (Ctrl+C).")
@@ -279,17 +556,24 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         try:
             summary = bus.summarize()
             summary_path = bus.save_summary()
+            diagnosis = governor.build_diagnosis(summary, profile.to_dict())
+            diagnosis_path = governor.save_diagnosis(
+                diagnosis,
+                telemetry_dir / f"{session_id}_diagnosis.json",
+            )
             _save_last_session_pointer(
                 state_dir,
                 {
                     "session_id": session_id,
                     "summary_path": str(summary_path),
+                    "jsonl_path": str(bus.jsonl_path),
+                    "diagnosis_path": str(diagnosis_path),
                     "profile": profile.to_dict(),
                     "target_process": args.process,
                 },
             )
         except Exception as exc:
-            print(f"[AVISO] No se pudo guardar el resumen de telemetria: {exc}")
+            print(f"[AVISO] No se pudo guardar el resumen o diagnostico de telemetria: {exc}")
 
         restore_res = tx.restore(force=False, quiet=False)
         _print_header("Cierre y rollback garantizado")
@@ -300,26 +584,151 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         if summary_path:
             print(f"Telemetria : {summary_path}")
         if summary:
-            fps_avg = summary.get("fps_avg")
-            fps_1p = summary.get("fps_1pct_low")
+            primary_game = summary.get("primary_game")
+            fps_avg = summary.get("game_fps_avg") if summary.get("game_fps_avg") is not None else summary.get("fps_avg")
+            fps_1p = summary.get("game_fps_1pct_low") if summary.get("game_fps_1pct_low") is not None else summary.get("fps_1pct_low")
             ft_p95 = summary.get("frametime_p95_ms")
+            gpu_busy_avg = summary.get("game_gpu_busy_avg_ms")
             ram_peak = summary.get("ram_peak_mb")
             temp_peak = summary.get("temp_peak_c")
+            thermal_state = summary.get("thermal_state")
+            thermal_idx = summary.get("thermal_load_index")
+            tool_ram = summary.get("tool_ram_avg_mb")
+            tool_cpu = summary.get("tool_cpu_avg_pct")
             breaches = int(summary.get("flex_mode_breaches") or 0)
+            game_lbl = f"juego={primary_game} | " if primary_game else ""
             print(
-                f"Metricas   : muestras={summary.get('sample_count', 0)} | "
+                f"Metricas   : {game_lbl}muestras={summary.get('sample_count', 0)} | "
                 f"FPS avg={fps_avg if fps_avg is not None else 'N/A'} | "
                 f"1% low={fps_1p if fps_1p is not None else 'N/A'} | "
-                f"FT p95={ft_p95 if ft_p95 is not None else 'N/A'} ms"
+                f"FT p95={ft_p95 if ft_p95 is not None else 'N/A'} ms | "
+                f"GPU busy={gpu_busy_avg if gpu_busy_avg is not None else 'N/A'} ms"
             )
             print(
                 f"Sistema    : RAM pico={ram_peak if ram_peak is not None else 'N/A'} MB | "
                 f"Temp pico={temp_peak if temp_peak is not None else 'N/A'} C | "
+                f"Termica={thermal_state or 'N/D'} ({thermal_idx if thermal_idx is not None else 'N/A'}) | "
                 f"Flex breaches={breaches}"
             )
-            if breaches > 0:
-                print("[ALERTA] Se detecto cruce del techo Dual-Channel (Flex Mode) durante la sesion.")
+            if tool_ram is not None or tool_cpu is not None:
+                print(
+                    f"Overhead   : igpu-forge RAM avg={tool_ram if tool_ram is not None else 'N/A'} MB | "
+                    f"CPU avg={tool_cpu if tool_cpu is not None else 'N/A'}%"
+                )
 
+        if diagnosis:
+            _print_diagnosis_summary(diagnosis, diagnosis_path)
+
+    return 0
+
+
+def _resolve_session_source(repo_root: Path, session_arg: str | None) -> tuple[Path | None, dict[str, Any] | None]:
+    """Localiza archivo .jsonl o _summary.json a diagnosticar y su perfil asociado si existe."""
+    state_dir = repo_root / "state"
+    telemetry_dir = repo_root / "telemetry"
+    last_ptr = state_dir / "last_session.json"
+    saved_profile: dict[str, Any] | None = None
+
+    if last_ptr.exists():
+        try:
+            ptr_data = json.loads(last_ptr.read_text(encoding="utf-8"))
+            saved_profile = ptr_data.get("profile")
+        except Exception:
+            ptr_data = {}
+    else:
+        ptr_data = {}
+
+    arg = (session_arg or "latest").strip()
+    if arg.lower() == "latest":
+        for key in ("jsonl_path", "summary_path"):
+            p_raw = ptr_data.get(key)
+            if p_raw and Path(p_raw).exists():
+                return Path(p_raw), saved_profile
+        if telemetry_dir.exists():
+            jsonl_files = [
+                p for p in sorted(telemetry_dir.glob("*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True)
+                if not p.name.endswith("_events.jsonl")
+            ]
+            if jsonl_files:
+                return jsonl_files[0], saved_profile
+            summary_files = sorted(
+                telemetry_dir.glob("*summary*.json"),
+                key=lambda x: x.stat().st_mtime,
+                reverse=True,
+            )
+            if summary_files:
+                return summary_files[0], saved_profile
+        return None, saved_profile
+
+    direct = Path(arg)
+    if direct.exists():
+        return direct, saved_profile
+
+    rel_tel = telemetry_dir / arg
+    if rel_tel.exists():
+        return rel_tel, saved_profile
+
+    for suffix in (".jsonl", "_summary.json"):
+        cand = telemetry_dir / f"{arg}{suffix}"
+        if cand.exists():
+            return cand, saved_profile
+
+    return None, saved_profile
+
+
+def _cmd_diagnose(args: argparse.Namespace, repo_root: Path) -> int:
+    from igpu_forge.core.telemetry_bus import analyze_jsonl_file
+    from igpu_forge.core.thermal_governor import ThermalGovernor
+
+    source_path, saved_profile = _resolve_session_source(repo_root, args.session)
+    if source_path is None:
+        print(
+            f"[ERROR] No se encontro ninguna sesion de telemetria para '{args.session}'. "
+            "Ejecuta primero `igpu-forge.cmd start` o indica la ruta a un .jsonl / _summary.json.",
+            file=sys.stderr,
+        )
+        return 1
+
+    profile_dict = saved_profile
+    if profile_dict is None or args.profile:
+        platform = create_platform_adapter(repo_root)
+        hw = detect_hardware(platform)
+        engine = ProfileEngine(repo_root / "profiles")
+        profile_dict = engine.resolve(hw, profile_id=args.profile).to_dict()
+
+    ceiling_mb = (profile_dict.get("system_tuning") or {}).get("dual_channel_ceiling_mb")
+    if ceiling_mb is None:
+        ceiling_mb = 16384.0
+
+    suffix = source_path.suffix.lower()
+    if suffix == ".jsonl":
+        summary = analyze_jsonl_file(source_path, dual_channel_ceiling_mb=float(ceiling_mb))
+    elif suffix == ".json":
+        loaded = json.loads(source_path.read_text(encoding="utf-8"))
+        if "bottleneck" in loaded and "findings" in loaded and "recommended_command" in loaded:
+            if args.json:
+                print(json.dumps(loaded, indent=2, ensure_ascii=False))
+            else:
+                _print_diagnosis_summary(loaded, source_path)
+            return 0
+        summary = loaded
+    else:
+        print(f"[ERROR] Extension no soportada para diagnostico: {source_path}", file=sys.stderr)
+        return 1
+
+    sys_tuning = profile_dict.get("system_tuning") or {}
+    governor = ThermalGovernor(
+        initial_boost_cap_pct=int(sys_tuning.get("cpu_boost_cap_pct", 80)),
+        initial_perf_boost_mode=int(sys_tuning.get("perf_boost_mode", 0)),
+    )
+    diagnosis = governor.build_diagnosis(summary, profile_dict)
+
+    if args.json:
+        print(json.dumps({"source": str(source_path), "summary": summary, "diagnosis": diagnosis}, indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"Fuente analizada: {source_path}")
+    _print_diagnosis_summary(diagnosis)
     return 0
 
 
@@ -420,34 +829,45 @@ def _cmd_feedback(args: argparse.Namespace, repo_root: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="igpu-forge",
-        description="Orquestador externo y reversible de escalado y telemetria para iGPUs en Windows.",
+        description="Orquestador externo y reversible de escalado, control termico y telemetria para iGPUs en Windows.",
     )
     parser.add_argument("--version", action="version", version=f"igpu-forge {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_status = sub.add_parser("status", help="Muestra hardware detectado, Flex Mode, perfil y backends.")
+    p_status = sub.add_parser("status", help="Muestra hardware detectado, Flex Mode, energia, perfil y backends.")
     p_status.add_argument("--profile", default=None, help="Simular seleccion con un perfil especifico.")
+    p_status.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico (default: cool).")
+    p_status.add_argument("--preset", choices=VALID_PRESETS, default=None, help="Preset rapido de juego (ej. heavy).")
     p_status.add_argument("--json", action="store_true", help="Imprimir salida en formato JSON.")
 
     p_boot = sub.add_parser("bootstrap", help="Descarga y verifica Magpie portable y PresentMon en vendor/.")
     p_boot.add_argument("--force", action="store_true", help="Fuerza re-descarga aunque ya existan.")
     p_boot.add_argument("--json", action="store_true", help="Imprimir salida en formato JSON.")
 
-    p_start = sub.add_parser("start", aliases=["run"], help="Inicia sesion completa reversible + telemetria.")
-    p_start.add_argument("--process", default=None, help="Nombre del proceso del juego (ej. Hades.exe).")
+    p_start = sub.add_parser("start", aliases=["run"], help="Inicia sesion completa reversible + monitor en vivo + control termico.")
+    p_start.add_argument("--process", default=None, help="Nombre del proceso del juego (ej. SonsOfTheForest.exe).")
     p_start.add_argument("--profile", default=None, help="Override del perfil de hardware.")
     p_start.add_argument("--game-profile", default=None, help="Receta de juego en profiles/games/.")
+    p_start.add_argument("--preset", choices=VALID_PRESETS, default=None, help="Preset rapido de juego (ej. heavy -> heavy-3d-cool).")
+    p_start.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: cool (default), balanced o perf.")
+    p_start.add_argument("--fps-cap", type=int, default=None, help="Tope de FPS para el limitador integrado de Magpie (15-240).")
     p_start.add_argument("--scale-mode", choices=VALID_SCALE_MODES, default=None, help="Modo de escalado Magpie.")
     p_start.add_argument("--sharpness", type=float, default=None, help="Nitidez 0.0 - 1.0.")
     p_start.add_argument("--safe", action="store_true", help="Modo seguro: solo telemetria, sin tuning ni Magpie.")
     p_start.add_argument("--duration", type=float, default=0.0, help="Duracion en segundos (0 = hasta Ctrl+C).")
     p_start.add_argument("--no-bootstrap", action="store_true", help="No intentar descarga automatica si falta vendor/.")
+    p_start.add_argument("--no-live", action="store_true", help="Oculta el monitor en vivo en consola (sigue guardando live_metrics.json).")
     p_start.add_argument("--resize-window", action="store_true", help="Ajustar ventana del proceso via Win32 SetWindowPos.")
 
     p_restore = sub.add_parser("restore", help="Revierte todos los cambios en un solo paso (idempotente).")
     p_restore.add_argument("--force", action="store_true", help="Forzar restauracion aunque el snapshot este CLEAN.")
     p_restore.add_argument("--quiet", action="store_true", help="Modo silencioso (usado por el watchdog).")
     p_restore.add_argument("--json", action="store_true", help="Imprimir salida en formato JSON.")
+
+    p_diag = sub.add_parser("diagnose", help="Analiza una sesion de telemetria (.jsonl o summary) y genera diagnostico tecnico.")
+    p_diag.add_argument("--session", default="latest", help="'latest', session_id o ruta a un archivo .jsonl / _summary.json.")
+    p_diag.add_argument("--profile", default=None, help="Perfil de hardware de referencia para evaluar.")
+    p_diag.add_argument("--json", action="store_true", help="Imprimir salida en formato JSON.")
 
     p_fb = sub.add_parser("feedback", help="Analiza feedback humano + telemetria y genera ajuste sugerido.")
     p_fb.add_argument("--text", default=None, help="Texto de feedback directo.")
@@ -471,6 +891,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_start(args, repo_root)
     if args.command == "restore":
         return _cmd_restore(args, repo_root)
+    if args.command == "diagnose":
+        return _cmd_diagnose(args, repo_root)
     if args.command == "feedback":
         return _cmd_feedback(args, repo_root)
 

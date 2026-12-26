@@ -25,11 +25,27 @@ class LinuxPlatformAdapter:
     def get_power_state(self) -> PowerState:
         return PowerState()
 
-    def apply_power_tuning(self, cpu_boost_cap_pct: int) -> dict[str, Any]:
-        return {"ok": True, "stub": True, "requested_pct": cpu_boost_cap_pct}
+    def apply_power_tuning(
+        self,
+        cpu_boost_cap_pct: int,
+        perf_boost_mode: int | None = None,
+        cpu_freq_max_mhz: int | None = None,
+        intel_gfx_power: int | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "stub": True,
+            "requested_pct": cpu_boost_cap_pct,
+            "perf_boost_mode": perf_boost_mode,
+            "cpu_freq_max_mhz": cpu_freq_max_mhz,
+            "intel_gfx_power": intel_gfx_power,
+        }
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]:
         return {"ok": True, "stub": True, "state": state.to_dict()}
+
+    def get_top_ram_consumers(self, limit: int = 5) -> list[dict[str, Any]]:
+        return []
 
     def launch_watchdog(self, orchestrator_pid: int, snapshot_path: Path) -> int | None:
         return None

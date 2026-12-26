@@ -1,4 +1,4 @@
-"""Pruebas unitarias del motor de perfiles y deteccion Flex Mode."""
+"""Pruebas unitarias del motor de perfiles, modos termicos, presets y deteccion Flex Mode."""
 
 from __future__ import annotations
 
@@ -19,18 +19,64 @@ class TestProfileEngine(unittest.TestCase):
     def setUp(self) -> None:
         self.engine = ProfileEngine(REPO_ROOT / "profiles")
 
-    def test_selects_mid_24gb_flex_and_computes_dual_channel_ceiling(self) -> None:
+    def test_selects_mid_24gb_flex_with_cool_default_and_dual_channel_ceiling(self) -> None:
         hw = make_mid_24gb_flex_hw(refresh_hz=60)
         self.assertEqual(select_hardware_profile_id(hw), "mid-24gb-flex")
 
         resolved = self.engine.resolve(hw)
         self.assertEqual(resolved.id, "mid-24gb-flex")
-        self.assertEqual(resolved.scale_mode, "fsr1")
-        self.assertAlmostEqual(resolved.sharpness, 0.45)
-        self.assertEqual(resolved.cpu_boost_cap_pct, 88)
+        self.assertEqual(resolved.thermal_mode, "cool")
+        self.assertEqual(resolved.perf_boost_mode, 0)
+        self.assertEqual(resolved.cpu_boost_cap_pct, 80)
+        self.assertEqual(resolved.cpu_freq_max_mhz, 2300)
+        self.assertEqual(resolved.intel_gfx_power, 1)
+        self.assertEqual(resolved.scale_mode, "nis")
+        self.assertAlmostEqual(resolved.sharpness, 0.35)
+        self.assertTrue(resolved.frame_rate_limiter_enabled)
         self.assertEqual(resolved.dual_channel_ceiling_mb, 16384.0)
         self.assertLessEqual(resolved.working_set_budget_mb, 14500)
         self.assertEqual(resolved.fps_cap, 60)
+
+    def test_thermal_modes_balanced_and_perf(self) -> None:
+        hw = make_mid_24gb_flex_hw(refresh_hz=60)
+
+        balanced = self.engine.resolve(hw, thermal_mode="balanced")
+        self.assertEqual(balanced.thermal_mode, "balanced")
+        self.assertEqual(balanced.perf_boost_mode, 3)
+        self.assertEqual(balanced.cpu_boost_cap_pct, 88)
+        self.assertEqual(balanced.cpu_freq_max_mhz, 0)
+        self.assertEqual(balanced.intel_gfx_power, 1)
+        self.assertEqual(balanced.scale_mode, "fsr1")
+        self.assertAlmostEqual(balanced.sharpness, 0.45)
+        self.assertFalse(balanced.frame_rate_limiter_enabled)
+
+        perf = self.engine.resolve(hw, thermal_mode="perf")
+        self.assertEqual(perf.thermal_mode, "perf")
+        self.assertEqual(perf.perf_boost_mode, 3)
+        self.assertEqual(perf.cpu_boost_cap_pct, 95)
+        self.assertEqual(perf.cpu_freq_max_mhz, 0)
+        self.assertEqual(perf.intel_gfx_power, 2)
+        self.assertEqual(perf.scale_mode, "fsr1")
+        self.assertFalse(perf.frame_rate_limiter_enabled)
+
+    def test_preset_heavy_loads_heavy_3d_cool_recipe(self) -> None:
+        hw = make_mid_24gb_flex_hw(refresh_hz=60)
+        resolved = self.engine.resolve(hw, thermal_mode="cool", preset="heavy")
+        self.assertEqual(resolved.game_profile_id, "heavy-3d-cool")
+        self.assertEqual(resolved.render_width, 1152)
+        self.assertEqual(resolved.render_height, 648)
+        self.assertEqual(resolved.scale_mode, "nis")
+        self.assertAlmostEqual(resolved.sharpness, 0.35)
+        self.assertEqual(resolved.fps_cap, 30)
+        self.assertTrue(resolved.frame_rate_limiter_enabled)
+        self.assertEqual(resolved.thermal_mode, "cool")
+        self.assertEqual(resolved.perf_boost_mode, 0)
+
+    def test_fps_cap_override_updates_cap_and_enables_limiter(self) -> None:
+        hw = make_mid_24gb_flex_hw(refresh_hz=60)
+        resolved = self.engine.resolve(hw, thermal_mode="balanced", fps_cap_override=36)
+        self.assertEqual(resolved.fps_cap, 36)
+        self.assertTrue(resolved.frame_rate_limiter_enabled)
 
     def test_40fps_allowed_only_on_120hz_or_vrr(self) -> None:
         hw_60 = make_mid_24gb_flex_hw(refresh_hz=60, vrr=False)
@@ -45,19 +91,20 @@ class TestProfileEngine(unittest.TestCase):
         hw = make_entry_8gb_hw()
         resolved = self.engine.resolve(hw)
         self.assertEqual(resolved.id, "entry-low-vram")
+        self.assertEqual(resolved.thermal_mode, "cool")
         self.assertEqual(resolved.scale_mode, "nis")
         self.assertAlmostEqual(resolved.sharpness, 0.30)
-        self.assertEqual(resolved.cpu_boost_cap_pct, 85)
+        self.assertEqual(resolved.cpu_boost_cap_pct, 80)
         self.assertEqual(resolved.working_set_budget_mb, 6144)
 
     def test_selects_high_modern_apu_for_780m_32gb(self) -> None:
         hw = make_high_apu_32gb_hw()
-        resolved = self.engine.resolve(hw)
+        resolved = self.engine.resolve(hw, thermal_mode="perf")
         self.assertEqual(resolved.id, "high-modern-apu")
         self.assertEqual(resolved.scale_mode, "fsr1")
         self.assertEqual(resolved.render_width, 1600)
         self.assertEqual(resolved.render_height, 900)
-        self.assertEqual(resolved.cpu_boost_cap_pct, 98)
+        self.assertEqual(resolved.cpu_boost_cap_pct, 95)
 
     def test_scale_mode_override_applies_mode_preset_and_game_profile(self) -> None:
         hw = make_mid_24gb_flex_hw()
@@ -72,10 +119,16 @@ class TestProfileEngine(unittest.TestCase):
         self.assertEqual(resolved.render_width, 1366)
         self.assertEqual(resolved.render_height, 768)
 
-    def test_invalid_scale_mode_raises(self) -> None:
+    def test_invalid_arguments_raise_value_error(self) -> None:
         hw = make_mid_24gb_flex_hw()
         with self.assertRaises(ValueError):
             self.engine.resolve(hw, scale_mode_override="dlss-fake")
+        with self.assertRaises(ValueError):
+            self.engine.resolve(hw, thermal_mode="nuclear")
+        with self.assertRaises(ValueError):
+            self.engine.resolve(hw, preset="ultra-fake")
+        with self.assertRaises(ValueError):
+            self.engine.resolve(hw, fps_cap_override=5)
 
 
 if __name__ == "__main__":

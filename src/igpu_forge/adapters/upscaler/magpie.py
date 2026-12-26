@@ -86,7 +86,7 @@ def build_magpie_portable_config(profile: ResolvedProfile) -> dict[str, Any]:
                 "fullscreenInitialToolbarState": 2,
                 "windowedInitialToolbarState": 2,
                 "graphicsCardId": {"idx": -1, "vendorId": 0, "deviceId": 0},
-                "frameRateLimiterEnabled": False,
+                "frameRateLimiterEnabled": bool(profile.frame_rate_limiter_enabled),
                 "maxFrameRate": float(profile.fps_cap),
                 "3DGameMode": True,
                 "captureTitleBar": False,

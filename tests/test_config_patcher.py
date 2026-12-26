@@ -85,7 +85,7 @@ class TestConfigPatcher(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(sha256_file(target), orig_hash)
 
-    def test_magpie_portable_config_generates_valid_effects_and_hotkey(self) -> None:
+    def test_magpie_portable_config_generates_valid_effects_and_frame_limiter(self) -> None:
         hw = make_mid_24gb_flex_hw()
         engine = ProfileEngine(REPO_ROOT / "profiles")
         expected_first_effect = {
@@ -102,6 +102,18 @@ class TestConfigPatcher(unittest.TestCase):
             self.assertEqual(cfg["profiles"][0]["scalingMode"], 0)
             self.assertTrue(cfg["profiles"][0]["3DGameMode"])
             self.assertFalse(cfg["profiles"][0]["disableDirectFlip"])
+            self.assertTrue(cfg["profiles"][0]["frameRateLimiterEnabled"])
+            self.assertEqual(cfg["profiles"][0]["maxFrameRate"], float(profile.fps_cap))
+
+        heavy_profile = engine.resolve(hw, thermal_mode="cool", preset="heavy")
+        heavy_cfg = build_magpie_portable_config(heavy_profile)
+        self.assertTrue(heavy_cfg["profiles"][0]["frameRateLimiterEnabled"])
+        self.assertEqual(heavy_cfg["profiles"][0]["maxFrameRate"], 30.0)
+        self.assertEqual(heavy_cfg["scalingModes"][0]["effects"][0]["name"], "NIS\\NIS")
+
+        balanced_profile = engine.resolve(hw, thermal_mode="balanced")
+        balanced_cfg = build_magpie_portable_config(balanced_profile)
+        self.assertFalse(balanced_cfg["profiles"][0]["frameRateLimiterEnabled"])
 
 
 if __name__ == "__main__":

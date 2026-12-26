@@ -18,7 +18,13 @@ class PlatformAdapter(Protocol):
 
     def get_power_state(self) -> PowerState: ...
 
-    def apply_power_tuning(self, cpu_boost_cap_pct: int) -> dict[str, Any]: ...
+    def apply_power_tuning(
+        self,
+        cpu_boost_cap_pct: int,
+        perf_boost_mode: int | None = None,
+        cpu_freq_max_mhz: int | None = None,
+        intel_gfx_power: int | None = None,
+    ) -> dict[str, Any]: ...
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]: ...
 
@@ -29,6 +35,8 @@ class PlatformAdapter(Protocol):
     def query_window(self, process_name: str | None = None) -> dict[str, Any]: ...
 
     def resize_window(self, process_name: str | None, width: int, height: int) -> dict[str, Any]: ...
+
+    def get_top_ram_consumers(self, limit: int = 5) -> list[dict[str, Any]]: ...
 
 
 @runtime_checkable

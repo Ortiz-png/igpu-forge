@@ -73,10 +73,14 @@ class TransactionManager:
             "watchdog_pid": None,
             "target_process": target_process,
             "profile_id": profile.id,
+            "game_profile_id": profile.game_profile_id,
+            "thermal_mode": profile.thermal_mode,
             "scale_mode": profile.scale_mode,
+            "fps_cap": profile.fps_cap,
             "started_at": _utc_now(),
             "previous_power": previous_power.to_dict(),
             "power_applied": False,
+            "thermal_step_downs": [],
             "upscaler_backend": self.upscaler.name,
             "upscaler_started": False,
             "upscaler_backups": [],
@@ -89,7 +93,12 @@ class TransactionManager:
                 wd_pid = self.platform.launch_watchdog(os.getpid(), self.snapshot_path)
                 snapshot["watchdog_pid"] = wd_pid
 
-                power_res = self.platform.apply_power_tuning(profile.cpu_boost_cap_pct)
+                power_res = self.platform.apply_power_tuning(
+                    profile.cpu_boost_cap_pct,
+                    perf_boost_mode=profile.perf_boost_mode,
+                    cpu_freq_max_mhz=profile.cpu_freq_max_mhz,
+                    intel_gfx_power=profile.intel_gfx_power,
+                )
                 snapshot["power_applied"] = bool(power_res.get("ok", False))
                 snapshot["power_apply_result"] = power_res
 
@@ -126,6 +135,45 @@ class TransactionManager:
             self._write_snapshot(snapshot)
             self.restore(force=True, quiet=True)
             raise
+
+    def apply_thermal_step_down(
+        self,
+        cpu_boost_cap_pct: int,
+        perf_boost_mode: int = 0,
+    ) -> dict[str, Any]:
+        """Aplica un escalon termico reversible en caliente sin alterar previous_power."""
+        snap = self.load_snapshot()
+        if not snap or snap.get("status") != "ACTIVE":
+            return {"ok": False, "error": "No hay sesion activa para aplicar step-down termico."}
+        if snap.get("safe_mode"):
+            return {"ok": False, "skipped": True, "reason": "safe_mode"}
+
+        clamped_cap = max(50, min(100, int(cpu_boost_cap_pct)))
+        boost_val = max(0, min(6, int(perf_boost_mode)))
+        res = self.platform.apply_power_tuning(
+            clamped_cap,
+            perf_boost_mode=boost_val,
+        )
+
+        # Jamas sobreescribir previous_power; solo registrar el evento de step-down
+        step_entry = {
+            "timestamp": _utc_now(),
+            "cpu_boost_cap_pct": clamped_cap,
+            "perf_boost_mode": boost_val,
+            "ok": bool(res.get("ok", False)),
+        }
+        steps = list(snap.get("thermal_step_downs") or [])
+        steps.append(step_entry)
+        snap["thermal_step_downs"] = steps
+        if res.get("ok", False):
+            snap["power_applied"] = True
+        self._write_snapshot(snap)
+        return {
+            "ok": bool(res.get("ok", False)),
+            "cpu_boost_cap_pct": clamped_cap,
+            "perf_boost_mode": boost_val,
+            "result": res,
+        }
 
     def restore(self, force: bool = False, quiet: bool = False) -> dict[str, Any]:
         """Revierte todos los cambios de forma idempotente y limpia el snapshot."""
@@ -183,7 +231,7 @@ class TransactionManager:
             except Exception as exc:
                 errors.append(f"config_restore: {exc}")
 
-        # 3. Restaurar plan de energia y PROCTHROTTLEMAX
+        # 3. Restaurar plan de energia y los 4 controles powercfg completos
         if snap.get("power_applied") or (force and snap.get("previous_power")):
             try:
                 prev_power = PowerState.from_dict(snap.get("previous_power"))

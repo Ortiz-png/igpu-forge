@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -11,6 +12,20 @@ from typing import Any
 
 from igpu_forge.core.models import HardwareProfile, PowerState
 from igpu_forge.core.probe import parse_hardware_probe_dict
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_uint32),
+        ("dwMemoryLoad", ctypes.c_uint32),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
 
 
 class Win32PlatformAdapter:
@@ -76,7 +91,12 @@ class Win32PlatformAdapter:
         payload = self._run_ps_json("probe_hw.ps1", timeout=25)
         if not payload.get("ok"):
             raise RuntimeError(payload.get("error") or "Fallo en probe_hw.ps1")
-        return parse_hardware_probe_dict(payload)
+        hw = parse_hardware_probe_dict(payload)
+        if hw.power.perf_boost_mode_ac is None:
+            full_power = self.get_power_state()
+            if full_power.scheme_guid or full_power.procthrottlemax_ac is not None:
+                hw.power = full_power
+        return hw
 
     def get_power_state(self) -> PowerState:
         payload = self._run_ps_json("power_ctl.ps1", ["-Action", "get"], timeout=15)
@@ -84,20 +104,47 @@ class Win32PlatformAdapter:
             return PowerState()
         return PowerState.from_dict(payload)
 
-    def apply_power_tuning(self, cpu_boost_cap_pct: int) -> dict[str, Any]:
-        clamped = max(50, min(100, int(cpu_boost_cap_pct)))
-        return self._run_ps_json(
-            "power_ctl.ps1",
-            [
-                "-Action",
-                "apply",
-                "-ProcThrottleMaxAc",
-                str(clamped),
-                "-ProcThrottleMaxDc",
-                str(clamped),
-            ],
-            timeout=15,
-        )
+    def apply_power_tuning(
+        self,
+        cpu_boost_cap_pct: int,
+        perf_boost_mode: int | None = None,
+        cpu_freq_max_mhz: int | None = None,
+        intel_gfx_power: int | None = None,
+    ) -> dict[str, Any]:
+        clamped_cap = max(50, min(100, int(cpu_boost_cap_pct)))
+        args = [
+            "-Action",
+            "apply",
+            "-ProcThrottleMaxAc",
+            str(clamped_cap),
+            "-ProcThrottleMaxDc",
+            str(clamped_cap),
+        ]
+        if perf_boost_mode is not None:
+            boost_val = max(0, min(6, int(perf_boost_mode)))
+            args.extend([
+                "-PerfBoostModeAc",
+                str(boost_val),
+                "-PerfBoostModeDc",
+                str(boost_val),
+            ])
+        if cpu_freq_max_mhz is not None:
+            freq_val = max(0, int(cpu_freq_max_mhz))
+            args.extend([
+                "-ProcFreqMaxAc",
+                str(freq_val),
+                "-ProcFreqMaxDc",
+                str(freq_val),
+            ])
+        if intel_gfx_power is not None:
+            gfx_val = max(0, min(2, int(intel_gfx_power)))
+            args.extend([
+                "-IntelGfxPowerAc",
+                str(gfx_val),
+                "-IntelGfxPowerDc",
+                str(gfx_val),
+            ])
+        return self._run_ps_json("power_ctl.ps1", args, timeout=15)
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]:
         args = ["-Action", "restore"]
@@ -107,7 +154,82 @@ class Win32PlatformAdapter:
             args.extend(["-ProcThrottleMaxAc", str(int(state.procthrottlemax_ac))])
         if state.procthrottlemax_dc is not None:
             args.extend(["-ProcThrottleMaxDc", str(int(state.procthrottlemax_dc))])
+        if state.perf_boost_mode_ac is not None:
+            args.extend(["-PerfBoostModeAc", str(int(state.perf_boost_mode_ac))])
+        if state.perf_boost_mode_dc is not None:
+            args.extend(["-PerfBoostModeDc", str(int(state.perf_boost_mode_dc))])
+        if state.proc_freq_max_ac is not None:
+            args.extend(["-ProcFreqMaxAc", str(int(state.proc_freq_max_ac))])
+        if state.proc_freq_max_dc is not None:
+            args.extend(["-ProcFreqMaxDc", str(int(state.proc_freq_max_dc))])
+        if state.intel_gfx_power_ac is not None:
+            args.extend(["-IntelGfxPowerAc", str(int(state.intel_gfx_power_ac))])
+        if state.intel_gfx_power_dc is not None:
+            args.extend(["-IntelGfxPowerDc", str(int(state.intel_gfx_power_dc))])
         return self._run_ps_json("power_ctl.ps1", args, timeout=15)
+
+    def get_memory_usage_mb(self) -> dict[str, float | None]:
+        """Consulta rapida (<1 ms) de RAM total y usada via GlobalMemoryStatusEx."""
+        if sys.platform != "win32":
+            return {"total_mb": None, "used_mb": None, "avail_mb": None}
+        try:
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total_mb = round(stat.ullTotalPhys / (1024.0 * 1024.0), 1)
+                avail_mb = round(stat.ullAvailPhys / (1024.0 * 1024.0), 1)
+                used_mb = round(max(0.0, total_mb - avail_mb), 1)
+                return {"total_mb": total_mb, "used_mb": used_mb, "avail_mb": avail_mb}
+        except Exception:
+            pass
+        return {"total_mb": None, "used_mb": None, "avail_mb": None}
+
+    def get_top_ram_consumers(self, limit: int = 5) -> list[dict[str, Any]]:
+        """Consulta unica rapida de procesos que mas RAM consumen (solo lectura, nunca cierra nada)."""
+        if sys.platform != "win32":
+            return []
+        safe_limit = max(1, min(20, int(limit)))
+        ps_cmd = (
+            "$items = Get-Process -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.Id -gt 4 -and $_.ProcessName -notin @('Idle','System','Memory Compression') } | "
+            "Group-Object -Property ProcessName | "
+            "ForEach-Object { "
+            "  $sum = ($_.Group | Measure-Object -Property WorkingSet64 -Sum).Sum; "
+            "  [PSCustomObject]@{ name = $_.Name; ram_mb = [math]::Round($sum / 1MB, 1); instances = $_.Count } "
+            "} | Sort-Object -Property ram_mb -Descending | "
+            f"Select-Object -First {safe_limit}; "
+            "@($items) | ConvertTo-Json -Depth 3 -Compress"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+                cwd=str(self.repo_root),
+            )
+            stdout = (proc.stdout or "").strip()
+            if not stdout:
+                return []
+            parsed = json.loads(stdout)
+            if isinstance(parsed, dict):
+                parsed = [parsed]
+            if not isinstance(parsed, list):
+                return []
+            results: list[dict[str, Any]] = []
+            for item in parsed:
+                if not isinstance(item, dict):
+                    continue
+                results.append({
+                    "name": str(item.get("name") or "unknown"),
+                    "ram_mb": float(item.get("ram_mb") or 0.0),
+                    "instances": int(item.get("instances") or 1),
+                })
+            return results
+        except Exception:
+            return []
 
     def launch_watchdog(self, orchestrator_pid: int, snapshot_path: Path) -> int | None:
         script_path = self.scripts_dir / "watchdog_restore.ps1"
