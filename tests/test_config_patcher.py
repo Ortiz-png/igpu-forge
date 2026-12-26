@@ -89,6 +89,7 @@ class TestConfigPatcher(unittest.TestCase):
         hw = make_mid_24gb_flex_hw()
         engine = ProfileEngine(REPO_ROOT / "profiles")
         expected_first_effect = {
+            "sgsr": "SGSR",
             "fsr1": "FSR\\FSR_EASU",
             "nis": "NIS\\NIS",
             "cas": "CAS\\CAS_Scaling",
@@ -104,6 +105,27 @@ class TestConfigPatcher(unittest.TestCase):
             self.assertFalse(cfg["profiles"][0]["disableDirectFlip"])
             self.assertTrue(cfg["profiles"][0]["frameRateLimiterEnabled"])
             self.assertEqual(cfg["profiles"][0]["maxFrameRate"], float(profile.fps_cap))
+
+        sgsr_profile = engine.resolve(hw, scale_mode_override="sgsr", sharpness_override=0.35)
+        sgsr_cfg = build_magpie_portable_config(sgsr_profile)
+        sgsr_effect = sgsr_cfg["scalingModes"][0]["effects"][0]
+        self.assertEqual(sgsr_effect["name"], "SGSR")
+        self.assertEqual(sgsr_effect["scalingType"], 1)
+        self.assertEqual(sgsr_effect["scale"], {"x": 1.0, "y": 1.0})
+        self.assertEqual(sgsr_effect["parameters"]["EdgeSharpness"], 2.1)
+        self.assertEqual(sgsr_effect["parameters"]["EdgeThreshold"], 8.0)
+        mode_names = [m["name"] for m in sgsr_cfg["scalingModes"]]
+        self.assertIn("igpu-forge SGSR (Ultra-Frio 1-Pase)", mode_names)
+
+        # Clamping de EdgeSharpness en SGSR: min 0.5, max 6.0
+        sgsr_low = build_magpie_portable_config(
+            engine.resolve(hw, scale_mode_override="sgsr", sharpness_override=0.0)
+        )
+        self.assertEqual(sgsr_low["scalingModes"][0]["effects"][0]["parameters"]["EdgeSharpness"], 0.5)
+        sgsr_high = build_magpie_portable_config(
+            engine.resolve(hw, scale_mode_override="sgsr", sharpness_override=1.0)
+        )
+        self.assertEqual(sgsr_high["scalingModes"][0]["effects"][0]["parameters"]["EdgeSharpness"], 6.0)
 
         heavy_profile = engine.resolve(hw, thermal_mode="cool", preset="heavy")
         heavy_cfg = build_magpie_portable_config(heavy_profile)

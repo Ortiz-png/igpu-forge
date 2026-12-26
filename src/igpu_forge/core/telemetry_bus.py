@@ -203,6 +203,12 @@ class _TelemetryAccumulator:
         self.ram_used_mb: list[float] = []
         self.temps_c: list[float] = []
         self.thermal_static_flags: list[bool] = []
+        self.pkg_watts: list[float] = []
+        self.cpu_watts: list[float] = []
+        self.igpu_watts: list[float] = []
+        self.shared_vram_mb: list[float] = []
+        self.magpie_scaling_flags: list[bool] = []
+        self.gpu_clock_mhz: list[float] = []
         self.tool_ram_mb: list[float] = []
         self.tool_cpu_pct: list[float] = []
         self.flex_mode_breaches = 0
@@ -220,6 +226,12 @@ class _TelemetryAccumulator:
             "in_dual_channel_zone": None,
             "temp_c": None,
             "thermal_sensor_static": False,
+            "pkg_watts": None,
+            "cpu_watts": None,
+            "igpu_watts": None,
+            "shared_vram_mb": None,
+            "magpie_scaling": None,
+            "gpu_clock_mhz": None,
             "tool_ram_mb": None,
             "tool_cpu_pct": None,
         }
@@ -295,6 +307,29 @@ class _TelemetryAccumulator:
         raw_static = sample.get("thermal_sensor_static")
         thermal_sensor_static = raw_static if isinstance(raw_static, bool) else None
 
+        pkg_watts = _to_float(sample.get("pkg_watts"))
+        if pkg_watts is not None and pkg_watts < 0.0:
+            pkg_watts = None
+
+        cpu_watts = _to_float(sample.get("cpu_watts"))
+        if cpu_watts is not None and cpu_watts < 0.0:
+            cpu_watts = None
+
+        igpu_watts = _to_float(sample.get("igpu_watts"))
+        if igpu_watts is not None and igpu_watts < 0.0:
+            igpu_watts = None
+
+        shared_vram_mb = _to_float(sample.get("shared_vram_mb"))
+        if shared_vram_mb is not None and shared_vram_mb < 0.0:
+            shared_vram_mb = None
+
+        raw_magpie = sample.get("magpie_scaling")
+        magpie_scaling = raw_magpie if isinstance(raw_magpie, bool) else None
+
+        gpu_clock_mhz = _to_float(sample.get("gpu_clock_mhz"))
+        if gpu_clock_mhz is not None and gpu_clock_mhz <= 0.0:
+            gpu_clock_mhz = None
+
         tool_ram_mb = _to_float(sample.get("tool_ram_mb"))
         if tool_ram_mb is not None and tool_ram_mb < 0.0:
             tool_ram_mb = None
@@ -320,6 +355,12 @@ class _TelemetryAccumulator:
             "in_dual_channel_zone": in_dual_channel_zone,
             "temp_c": _round_opt(temp_c, 2),
             "thermal_sensor_static": thermal_sensor_static,
+            "pkg_watts": _round_opt(pkg_watts, 2),
+            "cpu_watts": _round_opt(cpu_watts, 2),
+            "igpu_watts": _round_opt(igpu_watts, 2),
+            "shared_vram_mb": _round_opt(shared_vram_mb, 1),
+            "magpie_scaling": magpie_scaling,
+            "gpu_clock_mhz": _round_opt(gpu_clock_mhz, 1),
             "tool_ram_mb": _round_opt(tool_ram_mb, 2),
             "tool_cpu_pct": _round_opt(tool_cpu_pct, 3),
         }
@@ -379,6 +420,24 @@ class _TelemetryAccumulator:
         if normalized["thermal_sensor_static"] is not None:
             self.thermal_static_flags.append(normalized["thermal_sensor_static"])
             self.last_known["thermal_sensor_static"] = normalized["thermal_sensor_static"]
+        if normalized["pkg_watts"] is not None:
+            self.pkg_watts.append(normalized["pkg_watts"])
+            self.last_known["pkg_watts"] = normalized["pkg_watts"]
+        if normalized["cpu_watts"] is not None:
+            self.cpu_watts.append(normalized["cpu_watts"])
+            self.last_known["cpu_watts"] = normalized["cpu_watts"]
+        if normalized["igpu_watts"] is not None:
+            self.igpu_watts.append(normalized["igpu_watts"])
+            self.last_known["igpu_watts"] = normalized["igpu_watts"]
+        if normalized["shared_vram_mb"] is not None:
+            self.shared_vram_mb.append(normalized["shared_vram_mb"])
+            self.last_known["shared_vram_mb"] = normalized["shared_vram_mb"]
+        if normalized["magpie_scaling"] is not None:
+            self.magpie_scaling_flags.append(normalized["magpie_scaling"])
+            self.last_known["magpie_scaling"] = normalized["magpie_scaling"]
+        if normalized["gpu_clock_mhz"] is not None:
+            self.gpu_clock_mhz.append(normalized["gpu_clock_mhz"])
+            self.last_known["gpu_clock_mhz"] = normalized["gpu_clock_mhz"]
         if normalized["tool_ram_mb"] is not None:
             self.tool_ram_mb.append(normalized["tool_ram_mb"])
             self.last_known["tool_ram_mb"] = normalized["tool_ram_mb"]
@@ -482,6 +541,17 @@ class _TelemetryAccumulator:
         gpu_busy_avg = _avg(self.gpu_busy_ms)
         temp_avg = _avg(self.temps_c)
         temp_peak = max(self.temps_c) if self.temps_c else None
+        pkg_watts_avg = _avg(self.pkg_watts)
+        pkg_watts_peak = max(self.pkg_watts) if self.pkg_watts else None
+        cpu_watts_avg = _avg(self.cpu_watts)
+        igpu_watts_avg = _avg(self.igpu_watts)
+        shared_vram_peak_mb = max(self.shared_vram_mb) if self.shared_vram_mb else None
+        magpie_scaling_pct = (
+            (100.0 * sum(1 for flag in self.magpie_scaling_flags if flag) / len(self.magpie_scaling_flags))
+            if self.magpie_scaling_flags
+            else None
+        )
+        gpu_clock_avg_mhz = _avg(self.gpu_clock_mhz)
 
         thermal_sensor_static = _infer_static_thermal(
             self.temps_c,
@@ -496,6 +566,7 @@ class _TelemetryAccumulator:
             cpu_freq_pct=cpu_freq_avg,
             temp_c=temp_peak,
             temp_static=thermal_sensor_static,
+            pkg_watts=pkg_watts_avg,
         )
 
         return {
@@ -534,6 +605,13 @@ class _TelemetryAccumulator:
             "thermal_sensor_static": thermal_sensor_static,
             "thermal_load_index": thermal_load_index,
             "thermal_state": thermal_state,
+            "pkg_watts_avg": _round_opt(pkg_watts_avg, 2),
+            "pkg_watts_peak": _round_opt(pkg_watts_peak, 2),
+            "cpu_watts_avg": _round_opt(cpu_watts_avg, 2),
+            "igpu_watts_avg": _round_opt(igpu_watts_avg, 2),
+            "shared_vram_peak_mb": _round_opt(shared_vram_peak_mb, 1),
+            "magpie_scaling_pct": _round_opt(magpie_scaling_pct, 1),
+            "gpu_clock_avg_mhz": _round_opt(gpu_clock_avg_mhz, 1),
             "tool_ram_avg_mb": _round_opt(_avg(self.tool_ram_mb), 2),
             "tool_cpu_avg_pct": _round_opt(_avg(self.tool_cpu_pct), 3),
             "sources": sorted(self.sources),
@@ -552,6 +630,12 @@ class _TelemetryAccumulator:
         win_static_flags: list[bool] = []
         win_ram: list[float] = []
         win_in_zone: list[bool] = []
+        win_pkg_watts: list[float] = []
+        win_cpu_watts: list[float] = []
+        win_igpu_watts: list[float] = []
+        win_shared_vram: list[float] = []
+        win_magpie: list[bool] = []
+        win_gpu_clock: list[float] = []
         win_tool_ram: list[float] = []
         win_tool_cpu: list[float] = []
 
@@ -586,6 +670,18 @@ class _TelemetryAccumulator:
                 win_ram.append(s["ram_used_mb"])
             if s["in_dual_channel_zone"] is not None:
                 win_in_zone.append(s["in_dual_channel_zone"])
+            if s["pkg_watts"] is not None:
+                win_pkg_watts.append(s["pkg_watts"])
+            if s["cpu_watts"] is not None:
+                win_cpu_watts.append(s["cpu_watts"])
+            if s["igpu_watts"] is not None:
+                win_igpu_watts.append(s["igpu_watts"])
+            if s["shared_vram_mb"] is not None:
+                win_shared_vram.append(s["shared_vram_mb"])
+            if s["magpie_scaling"] is not None:
+                win_magpie.append(s["magpie_scaling"])
+            if s["gpu_clock_mhz"] is not None:
+                win_gpu_clock.append(s["gpu_clock_mhz"])
             if s["tool_ram_mb"] is not None:
                 win_tool_ram.append(s["tool_ram_mb"])
             if s["tool_cpu_pct"] is not None:
@@ -614,6 +710,12 @@ class _TelemetryAccumulator:
         cpu_freq_live = _avg(win_cpu_freqs) if win_cpu_freqs else self.last_known["cpu_freq_pct"]
         ram_used_live = win_ram[-1] if win_ram else self.last_known["ram_used_mb"]
         temp_live = win_temps[-1] if win_temps else self.last_known["temp_c"]
+        pkg_watts_live = _avg(win_pkg_watts) if win_pkg_watts else self.last_known["pkg_watts"]
+        cpu_watts_live = _avg(win_cpu_watts) if win_cpu_watts else self.last_known["cpu_watts"]
+        igpu_watts_live = _avg(win_igpu_watts) if win_igpu_watts else self.last_known["igpu_watts"]
+        shared_vram_live = win_shared_vram[-1] if win_shared_vram else self.last_known["shared_vram_mb"]
+        magpie_scaling_live = win_magpie[-1] if win_magpie else self.last_known["magpie_scaling"]
+        gpu_clock_live = _avg(win_gpu_clock) if win_gpu_clock else self.last_known["gpu_clock_mhz"]
         tool_ram_live = win_tool_ram[-1] if win_tool_ram else self.last_known["tool_ram_mb"]
         tool_cpu_live = win_tool_cpu[-1] if win_tool_cpu else self.last_known["tool_cpu_pct"]
 
@@ -641,6 +743,7 @@ class _TelemetryAccumulator:
             cpu_freq_pct=cpu_freq_live,
             temp_c=temp_live,
             temp_static=thermal_static,
+            pkg_watts=pkg_watts_live,
         )
 
         return {
@@ -658,6 +761,12 @@ class _TelemetryAccumulator:
             "thermal_sensor_static": thermal_static,
             "thermal_load_index": thermal_idx,
             "thermal_state": thermal_state,
+            "pkg_watts": _round_opt(pkg_watts_live, 2),
+            "cpu_watts": _round_opt(cpu_watts_live, 2),
+            "igpu_watts": _round_opt(igpu_watts_live, 2),
+            "shared_vram_mb": _round_opt(shared_vram_live, 1),
+            "magpie_scaling": magpie_scaling_live,
+            "gpu_clock_mhz": _round_opt(gpu_clock_live, 1),
             "tool_ram_mb": _round_opt(tool_ram_live, 2),
             "tool_cpu_pct": _round_opt(tool_cpu_live, 3),
             "sample_count": self.sample_count,

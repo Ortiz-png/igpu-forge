@@ -101,11 +101,34 @@ def _fmt_opt(val: Any, suffix: str = "", digits: int = 1, fallback: str = "--") 
     return f"{num:.{digits}f}{suffix}"
 
 
+def _format_power_summary_line(summary: dict[str, Any]) -> str | None:
+    """Formatea la linea de potencia real (EMI RAPL) y VRAM compartida si hay datos."""
+    pkg_avg = summary.get("pkg_watts_avg")
+    pkg_peak = summary.get("pkg_watts_peak")
+    cpu_avg = summary.get("cpu_watts_avg")
+    igpu_avg = summary.get("igpu_watts_avg")
+    vram_peak_mb = summary.get("shared_vram_peak_mb")
+    if all(v is None for v in (pkg_avg, pkg_peak, cpu_avg, igpu_avg, vram_peak_mb)):
+        return None
+
+    pkg_avg_s = _fmt_opt(pkg_avg, suffix=" W", digits=1, fallback="N/A")
+    pkg_peak_s = _fmt_opt(pkg_peak, suffix=" W", digits=1, fallback="N/A")
+    cpu_s = _fmt_opt(cpu_avg, suffix=" W", digits=1, fallback="N/A")
+    igpu_s = _fmt_opt(igpu_avg, suffix=" W", digits=1, fallback="N/A")
+    vram_gb = (float(vram_peak_mb) / 1024.0) if vram_peak_mb is not None else None
+    vram_s = _fmt_opt(vram_gb, suffix=" GB", digits=2, fallback="N/A")
+    return (
+        f"Potencia   : PKG avg={pkg_avg_s} (pico {pkg_peak_s}) | "
+        f"CPU={cpu_s} | iGPU={igpu_s} | VRAM compartida pico={vram_s}"
+    )
+
+
 def _format_live_line(
     live: dict[str, Any],
     governor_cap_pct: int,
     governor_steps: int,
     target_process: str | None,
+    show_magpie_status: bool = False,
 ) -> str:
     game = live.get("primary_game") or target_process or "Esperando juego"
     if len(str(game)) > 20:
@@ -131,6 +154,21 @@ def _format_live_line(
     else:
         ram_str = "--"
 
+    vram_mb = live.get("shared_vram_mb")
+    vram_part = f" | VRAM {float(vram_mb) / 1024.0:.1f}G" if vram_mb is not None else ""
+
+    pkg_w = live.get("pkg_watts")
+    watts_part = ""
+    if pkg_w is not None:
+        cpu_w = _fmt_opt(live.get("cpu_watts"), digits=1)
+        gpu_w = _fmt_opt(live.get("igpu_watts"), digits=1)
+        watts_part = f" | W {float(pkg_w):.1f}W(C:{cpu_w} G:{gpu_w})"
+
+    magpie_scaling = live.get("magpie_scaling")
+    magpie_part = ""
+    if show_magpie_status and magpie_scaling is not None:
+        magpie_part = f" | Magpie:{'ON' if bool(magpie_scaling) else 'OFF'}"
+
     thermal_state = str(live.get("thermal_state") or "N/D")
     thermal_idx = _fmt_opt(live.get("thermal_load_index"), digits=0)
     gov_str = f"Cap:{governor_cap_pct}%(-{governor_steps})"
@@ -141,7 +179,8 @@ def _format_live_line(
     return (
         f"[LIVE] {game} | FPS {fps_live} (1% {fps_1p}) | "
         f"GPU {gpu_pct} ({gpu_busy}) | CPU {cpu_pct} @{cpu_freq} | "
-        f"RAM {ram_str} | Term {thermal_state}({thermal_idx}) {gov_str} | "
+        f"RAM {ram_str}{vram_part}{watts_part}{magpie_part} | "
+        f"Term {thermal_state}({thermal_idx}) {gov_str} | "
         f"Forge {tool_ram}/{tool_cpu}"
     )
 
@@ -294,10 +333,11 @@ def _cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
     _print_header("Perfil recomendado")
     game_suffix = f" + receta={profile.game_profile_id}" if profile.game_profile_id else ""
     print(f"Perfil  : {profile.id} ({profile.name}){game_suffix}")
+    tdp_tag = f" | Techo PKG={profile.target_pkg_watts:.0f}W" if profile.target_pkg_watts is not None else ""
     print(
         f"Termico : {profile.thermal_mode.upper()} | {_format_hybrid_power_summary(profile)} | "
         f"PERFBOOSTMODE={profile.perf_boost_mode} | E-cap={profile.cpu_boost_cap_pct}% | "
-        f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%"
+        f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%{tdp_tag}"
     )
     print(f"Escalado: {profile.render_width}x{profile.render_height} -> {profile.target_width}x{profile.target_height}")
     print(
@@ -450,8 +490,10 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
     def _on_thermal_step_down(payload: dict[str, Any]) -> dict[str, Any]:
         return tx.apply_thermal_step_down(
             cpu_boost_cap_pct=int(payload.get("cpu_boost_cap_pct", 75)),
+            cpu_boost_cap1_pct=payload.get("cpu_boost_cap1_pct"),
             perf_boost_mode=int(payload.get("perf_boost_mode", 0)),
             cpu_freq_max_mhz=payload.get("cpu_freq_max_mhz"),
+            cpu_freq_max1_mhz=payload.get("cpu_freq_max1_mhz"),
         )
 
     governor = ThermalGovernor(
@@ -460,6 +502,8 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         on_step_down=None if safe_mode else _on_thermal_step_down,
         events_path=telemetry_dir / f"{session_id}_events.jsonl",
         initial_freq_max_mhz=profile.cpu_freq_max_mhz,
+        initial_freq_max1_mhz=profile.cpu_freq_max1_mhz,
+        max_pkg_watts=profile.target_pkg_watts,
         preserve_efficient_boost=(profile.thermal_mode == "smart"),
     )
 
@@ -525,10 +569,11 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
             f"FPS limiter={'ON' if profile.frame_rate_limiter_enabled else 'OFF'} @ {profile.fps_cap} FPS)"
         )
         overlay_tag = f" | Power Overlay={profile.power_overlay}" if profile.power_overlay else ""
+        tdp_tag = f" | Techo PKG={profile.target_pkg_watts:.0f}W" if profile.target_pkg_watts is not None else ""
         print(
             f"Control hibrido: {_format_hybrid_power_summary(profile)} | "
             f"PERFBOOSTMODE={profile.perf_boost_mode} | E-cap={profile.cpu_boost_cap_pct}% | "
-            f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%{overlay_tag}"
+            f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%{overlay_tag}{tdp_tag}"
         )
         if bg_apply_res is not None:
             print(
@@ -642,9 +687,10 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
                     governor_cap_pct=governor.current_boost_cap_pct,
                     governor_steps=governor.step_down_count,
                     target_process=args.process,
+                    show_magpie_status=(not safe_mode and not disable_upscaler),
                 )
                 if is_tty:
-                    print(f"\r{line:<138}", end="", flush=True)
+                    print(f"\r{line:<158}", end="", flush=True)
                 else:
                     print(line, flush=True)
 
@@ -654,10 +700,15 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
                     print()
                 if ev_type == "THERMAL_STEP_DOWN":
                     to_cfg = gov_event.get("to") or {}
+                    p_note = ""
+                    if to_cfg.get("cpu_freq_max1_mhz") is not None:
+                        p_note += f", P-cores={to_cfg.get('cpu_freq_max1_mhz')}MHz"
+                    if to_cfg.get("cpu_boost_cap1_pct") is not None:
+                        p_note += f"/{to_cfg.get('cpu_boost_cap1_pct')}%"
                     print(
                         f"[GOBERNADOR] Carga termica sostenida ({gov_event.get('thermal_state')} "
                         f"{gov_event.get('thermal_load_index')}/100) -> "
-                        f"CPU cap={to_cfg.get('cpu_boost_cap_pct')}%, PERFBOOSTMODE={to_cfg.get('perf_boost_mode')}",
+                        f"CPU cap={to_cfg.get('cpu_boost_cap_pct')}%, PERFBOOSTMODE={to_cfg.get('perf_boost_mode')}{p_note}",
                         flush=True,
                     )
                 elif ev_type == "FLEX_MODE_BREACH":
@@ -765,6 +816,9 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
                 f"Termica={thermal_state or 'N/D'} ({thermal_idx if thermal_idx is not None else 'N/A'}) | "
                 f"Flex breaches={breaches}"
             )
+            power_line = _format_power_summary_line(summary)
+            if power_line:
+                print(power_line)
             if tool_ram is not None or tool_cpu is not None:
                 print(
                     f"Overhead   : igpu-forge RAM avg={tool_ram if tool_ram is not None else 'N/A'} MB | "
@@ -875,6 +929,9 @@ def _cmd_diagnose(args: argparse.Namespace, repo_root: Path) -> int:
     governor = ThermalGovernor(
         initial_boost_cap_pct=int(sys_tuning.get("cpu_boost_cap_pct", 80)),
         initial_perf_boost_mode=int(sys_tuning.get("perf_boost_mode", 0)),
+        initial_freq_max_mhz=int(sys_tuning.get("cpu_freq_max_mhz", 0) or 0),
+        initial_freq_max1_mhz=int(sys_tuning.get("cpu_freq_max1_mhz", 0) or 0),
+        max_pkg_watts=sys_tuning.get("target_pkg_watts"),
     )
     diagnosis = governor.build_diagnosis(summary, profile_dict)
 
@@ -883,6 +940,9 @@ def _cmd_diagnose(args: argparse.Namespace, repo_root: Path) -> int:
         return 0
 
     print(f"Fuente analizada: {source_path}")
+    power_line = _format_power_summary_line(summary)
+    if power_line:
+        print(power_line)
     _print_diagnosis_summary(diagnosis)
     return 0
 
@@ -991,7 +1051,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", help="Muestra hardware detectado, Flex Mode, energia, perfil y backends.")
     p_status.add_argument("--profile", default=None, help="Simular seleccion con un perfil especifico.")
-    p_status.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico (default: cool).")
+    p_status.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: screen-safe, cool, tdp-gpu, smart, balanced o perf (default: cool).")
     p_status.add_argument("--preset", choices=VALID_PRESETS, default=None, help="Preset rapido de juego (ej. heavy).")
     p_status.add_argument("--json", action="store_true", help="Imprimir salida en formato JSON.")
 
@@ -1004,9 +1064,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--profile", default=None, help="Override del perfil de hardware.")
     p_start.add_argument("--game-profile", default=None, help="Receta de juego en profiles/games/.")
     p_start.add_argument("--preset", choices=VALID_PRESETS, default=None, help="Preset rapido de juego (heavy -> heavy-3d-cool, max -> max-visual-native).")
-    p_start.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: cool, tdp-gpu (cede TDP del CPU a la iGPU), smart, balanced o perf.")
+    p_start.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: screen-safe (ultra-frio + SGSR 1-pase), cool, tdp-gpu (cede TDP del CPU a la iGPU), smart, balanced o perf.")
     p_start.add_argument("--fps-cap", type=int, default=None, help="Tope de FPS para el limitador integrado de Magpie (15-240).")
-    p_start.add_argument("--scale-mode", choices=VALID_SCALE_MODES, default=None, help="Modo de escalado Magpie.")
+    p_start.add_argument("--scale-mode", choices=VALID_SCALE_MODES, default=None, help="Modo de escalado Magpie: sgsr (Qualcomm 1-pase), fsr1, nis, cas o lanczos.")
     p_start.add_argument("--sharpness", type=float, default=None, help="Nitidez 0.0 - 1.0.")
     p_start.add_argument("--no-upscaler", action="store_true", help="No lanzar Magpie (ideal si el juego ya usa FSR 3 / XeSS nativo).")
     p_start.add_argument("--no-bg-agent", action="store_true", help="Desactiva el agente de fondo (EcoQoS en E-cores + trim de RAM Dual-Channel).")

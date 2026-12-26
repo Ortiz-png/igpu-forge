@@ -143,13 +143,17 @@ class TestTransactionRollback(unittest.TestCase):
 
         step_res = self.tx.apply_thermal_step_down(
             cpu_boost_cap_pct=75,
+            cpu_boost_cap1_pct=82,
             perf_boost_mode=0,
+            cpu_freq_max_mhz=1500,
             cpu_freq_max1_mhz=2200,
             perf_epp1=65,
         )
         self.assertTrue(step_res["ok"])
         self.assertEqual(self.platform.current_power.procthrottlemax_ac, 75)
+        self.assertEqual(self.platform.current_power.procthrottlemax1_ac, 82)
         self.assertEqual(self.platform.current_power.perf_boost_mode_ac, 0)
+        self.assertEqual(self.platform.current_power.proc_freq_max_ac, 1500)
         self.assertEqual(self.platform.current_power.proc_freq_max1_ac, 2200)
         self.assertEqual(self.platform.current_power.perf_epp1_ac, 65)
 
@@ -158,10 +162,14 @@ class TestTransactionRollback(unittest.TestCase):
         self.assertEqual(snap["previous_power"]["procthrottlemax_ac"], 99)
         self.assertEqual(snap["previous_power"]["procthrottlemax1_ac"], 100)
         self.assertEqual(snap["previous_power"]["perf_boost_mode_ac"], 3)
+        self.assertEqual(snap["previous_power"]["proc_freq_max_ac"], 0)
+        self.assertEqual(snap["previous_power"]["proc_freq_max1_ac"], 0)
         self.assertEqual(snap["previous_power"]["perf_epp1_ac"], 45)
         self.assertEqual(snap["previous_power"]["perf_epp1_dc"], 50)
         self.assertEqual(snap["previous_power"]["intel_gfx_power_ac"], 1)
         self.assertEqual(len(snap["thermal_step_downs"]), 1)
+        self.assertEqual(snap["thermal_step_downs"][0]["cpu_boost_cap1_pct"], 82)
+        self.assertEqual(snap["thermal_step_downs"][0]["cpu_freq_max1_mhz"], 2200)
 
         # Rollback debe restaurar el estado original previo a la sesion
         res = self.tx.restore()
@@ -169,6 +177,7 @@ class TestTransactionRollback(unittest.TestCase):
         self.assertEqual(self.platform.current_power.procthrottlemax_ac, 99)
         self.assertEqual(self.platform.current_power.procthrottlemax1_ac, 100)
         self.assertEqual(self.platform.current_power.perf_boost_mode_ac, 3)
+        self.assertEqual(self.platform.current_power.proc_freq_max_ac, 0)
         self.assertEqual(self.platform.current_power.proc_freq_max1_ac, 0)
         self.assertEqual(self.platform.current_power.perf_epp1_ac, 45)
         self.assertEqual(self.platform.current_power.perf_epp1_dc, 50)

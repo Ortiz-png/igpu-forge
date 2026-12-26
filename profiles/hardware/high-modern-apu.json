@@ -16,7 +16,7 @@
   "upscaler": {
     "backend": "magpie",
     "scale_mode": "fsr1",
-    "fallback_modes": ["cas", "nis", "lanczos"],
+    "fallback_modes": ["sgsr", "cas", "nis", "lanczos"],
     "sharpness": 0.30,
     "hotkey": "Alt+Shift+A",
     "vsync": true
@@ -51,7 +51,8 @@
       "perf_epp": 85,
       "perf_epp1": 70,
       "intel_gfx_power": 0,
-      "scale_mode": "nis",
+      "target_pkg_watts": 24.0,
+      "scale_mode": "sgsr",
       "sharpness": 0.30,
       "frame_rate_limiter_enabled": true
     },
@@ -64,6 +65,7 @@
       "perf_epp": 80,
       "perf_epp1": 65,
       "intel_gfx_power": 1,
+      "target_pkg_watts": 28.0,
       "scale_mode": "nis",
       "sharpness": 0.35,
       "frame_rate_limiter_enabled": true
@@ -77,6 +79,7 @@
       "perf_epp": 78,
       "perf_epp1": 50,
       "intel_gfx_power": 2,
+      "target_pkg_watts": 35.0,
       "scale_mode": "nis",
       "sharpness": 0.30,
       "frame_rate_limiter_enabled": true

@@ -18,6 +18,16 @@ def build_magpie_effects(scale_mode: str, sharpness: float) -> list[dict[str, An
     mode = scale_mode.strip().lower()
     fit_scale = {"x": 1.0, "y": 1.0}
 
+    if mode == "sgsr":
+        edge_sharp = round(max(0.5, min(6.0, sharp * 6.0)), 1)
+        return [
+            {
+                "name": "SGSR",
+                "scalingType": 1,
+                "scale": fit_scale,
+                "parameters": {"EdgeSharpness": edge_sharp, "EdgeThreshold": 8.0},
+            },
+        ]
     if mode == "fsr1":
         return [
             {"name": "FSR\\FSR_EASU", "scalingType": 1, "scale": fit_scale},
@@ -68,6 +78,10 @@ def build_magpie_portable_config(profile: ResolvedProfile) -> dict[str, Any]:
             {
                 "name": mode_label,
                 "effects": effects,
+            },
+            {
+                "name": "igpu-forge SGSR (Ultra-Frio 1-Pase)",
+                "effects": build_magpie_effects("sgsr", profile.sharpness),
             },
             {
                 "name": "igpu-forge NIS (Baja Latencia)",

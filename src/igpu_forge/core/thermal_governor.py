@@ -13,6 +13,8 @@ THERMAL_STEP_DOWN_THRESHOLD = 78.0
 MIN_CPU_BOOST_CAP_PCT = 70
 MAX_STEP_DOWNS_PER_SESSION = 2
 CPU_BOOST_STEP_PCT = 5
+MIN_PCORE_FREQ_MAX1_MHZ = 1700
+PCORE_FREQ_STEP_MHZ = 250
 
 
 def _opt_float(value: Any) -> float | None:
@@ -47,8 +49,9 @@ def compute_thermal_load(
     cpu_freq_pct: float | None = None,
     temp_c: float | None = None,
     temp_static: bool = False,
+    pkg_watts: float | None = None,
 ) -> tuple[float, str]:
-    """Compute `(thermal_load_index, thermal_state)` from GPU/CPU load and live temperature.
+    """Compute `(thermal_load_index, thermal_state)` from GPU/CPU load, real watts, and live temperature.
 
     Weights (re-normalized across present inputs):
       - GPU utilization % : 50%
@@ -56,12 +59,14 @@ def compute_thermal_load(
       - CPU freq/boost %  : 20% (40%..120% -> 0..100)
       - CPU utilization % : 10%
     Real `temp_c` reinforces the index ONLY when `not temp_static`.
+    Real EMI RAPL `pkg_watts` anchors the thermal index when > 0.
     """
     gpu_u = _opt_float(gpu_util_pct)
     gpu_b = _opt_float(gpu_busy_ms)
     cpu_u = _opt_float(cpu_util_pct)
     cpu_f = _opt_float(cpu_freq_pct)
     temp = _opt_float(temp_c)
+    watts = _opt_float(pkg_watts)
 
     weighted_sum = 0.0
     total_weight = 0.0
@@ -90,7 +95,7 @@ def compute_thermal_load(
 
     index = (weighted_sum / total_weight) if total_weight > 0.0 else 0.0
 
-    # Reinforce using real temperature ONLY when the ACPI sensor is live (not frozen).
+    # Reinforce using real temperature ONLY when the ACPI/IGCL sensor is live (not frozen).
     if temp is not None and not temp_static:
         if temp >= 90.0:
             index = max(index + 15.0, 88.0)
@@ -98,6 +103,15 @@ def compute_thermal_load(
             index = max(index + min(12.0, (temp - 76.0) * 1.2), 72.0)
         elif temp >= 75.0:
             index += (temp - 75.0) * 0.8
+
+    # Reinforce/anchor with real package wattage (Windows 11 EMI RAPL) when present.
+    if watts is not None and watts > 0.0:
+        if watts >= 32.0:
+            index = max(index, min(98.0, 88.0 + (watts - 32.0) * 0.6))
+        elif watts >= 24.0:
+            index = max(index, 72.0 + (watts - 24.0) * 1.5)
+        elif watts >= 18.0:
+            index = max(index, 55.0 + (watts - 18.0) * 1.5)
 
     index = round(_clamp(index, 0.0, 100.0), 2)
     return index, classify_thermal_state(index)
@@ -116,16 +130,25 @@ class ThermalGovernor:
         cooldown_seconds: float = 60.0,
         *,
         initial_freq_max_mhz: int = 0,
+        initial_freq_max1_mhz: int = 0,
+        max_pkg_watts: float | None = None,
         preserve_efficient_boost: bool = False,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.initial_boost_cap_pct = max(MIN_CPU_BOOST_CAP_PCT, min(100, int(initial_boost_cap_pct)))
         self.initial_perf_boost_mode = int(initial_perf_boost_mode)
         self.initial_freq_max_mhz = max(0, int(initial_freq_max_mhz))
+        self.initial_freq_max1_mhz = max(0, int(initial_freq_max1_mhz))
+        parsed_max_watts = _opt_float(max_pkg_watts)
+        self.max_pkg_watts = (
+            parsed_max_watts if (parsed_max_watts is not None and parsed_max_watts > 0.0) else None
+        )
         self.preserve_efficient_boost = bool(preserve_efficient_boost)
         self.current_boost_cap_pct = self.initial_boost_cap_pct
+        self.current_boost_cap1_pct = self.initial_boost_cap_pct
         self.current_perf_boost_mode = self.initial_perf_boost_mode
         self.current_freq_max_mhz = self.initial_freq_max_mhz
+        self.current_freq_max1_mhz = self.initial_freq_max1_mhz
 
         self.on_step_down = on_step_down
         self.events_path = Path(events_path) if events_path is not None else None
@@ -138,6 +161,8 @@ class ThermalGovernor:
         self.min_boost_cap_pct = MIN_CPU_BOOST_CAP_PCT
         self.min_freq_max_mhz = 2500
         self.freq_step_mhz = 350
+        self.min_freq_max1_mhz = MIN_PCORE_FREQ_MAX1_MHZ
+        self.freq1_step_mhz = PCORE_FREQ_STEP_MHZ
         self.step_size_pct = CPU_BOOST_STEP_PCT
 
         self._high_load_since: float | None = None
@@ -157,6 +182,7 @@ class ThermalGovernor:
     def evaluate(self, live_snapshot: dict[str, Any]) -> dict[str, Any] | None:
         """Evaluate a live telemetry snapshot and trigger step-down or Flex Mode events when needed."""
         now = float(self._clock())
+        pkg_watts = _opt_float(live_snapshot.get("pkg_watts"))
 
         raw_idx = _opt_float(live_snapshot.get("thermal_load_index"))
         if raw_idx is None:
@@ -167,6 +193,7 @@ class ThermalGovernor:
                 cpu_freq_pct=live_snapshot.get("cpu_freq_pct"),
                 temp_c=live_snapshot.get("temp_c"),
                 temp_static=bool(live_snapshot.get("thermal_sensor_static", False)),
+                pkg_watts=pkg_watts,
             )
         else:
             thermal_idx = round(_clamp(raw_idx, 0.0, 100.0), 2)
@@ -174,8 +201,15 @@ class ThermalGovernor:
                 live_snapshot.get("thermal_state") or classify_thermal_state(thermal_idx)
             )
 
-        # 1. Sustained high thermal load -> reversible CPU boost step-down
-        if thermal_idx >= THERMAL_STEP_DOWN_THRESHOLD:
+        # 1. Sustained high thermal load OR sustained package power above budget -> reversible step-down
+        watts_exceeded = (
+            self.max_pkg_watts is not None
+            and pkg_watts is not None
+            and pkg_watts > self.max_pkg_watts
+        )
+        high_load = thermal_idx >= THERMAL_STEP_DOWN_THRESHOLD or watts_exceeded
+
+        if high_load:
             if self._high_load_since is None:
                 self._high_load_since = now
             sustained = now - self._high_load_since
@@ -183,50 +217,102 @@ class ThermalGovernor:
                 self._last_step_down_ts is None
                 or (now - self._last_step_down_ts) >= self.cooldown_seconds
             )
+            hybrid_pcore_mode = self.initial_freq_max1_mhz > 0
             can_step_down = self.step_down_count < self.max_step_downs and (
                 self.current_boost_cap_pct > self.min_boost_cap_pct
                 or self.current_perf_boost_mode != 0
+                or (
+                    hybrid_pcore_mode
+                    and (
+                        self.current_freq_max1_mhz > self.min_freq_max1_mhz
+                        or self.current_boost_cap1_pct > self.min_boost_cap_pct
+                    )
+                )
+                or (
+                    not hybrid_pcore_mode
+                    and self.preserve_efficient_boost
+                    and self.current_freq_max_mhz > self.min_freq_max_mhz
+                )
             )
             if sustained >= self.sustained_seconds and cooldown_ok and can_step_down:
                 prev_cap = self.current_boost_cap_pct
+                prev_cap1 = self.current_boost_cap1_pct
                 prev_mode = self.current_perf_boost_mode
                 prev_freq = self.current_freq_max_mhz
-                new_cap = max(self.min_boost_cap_pct, prev_cap - self.step_size_pct)
-                if self.preserve_efficient_boost and prev_freq > 0:
-                    new_mode = prev_mode
-                    new_freq = max(self.min_freq_max_mhz, prev_freq - self.freq_step_mhz)
-                else:
-                    new_mode = 0
+                prev_freq1 = self.current_freq_max1_mhz
+
+                if hybrid_pcore_mode:
+                    # Hybrid Alder Lake-H: step down P-cores (250 MHz steps, floor 1700 MHz) & P-core boost cap (floor 70%)
+                    new_freq1 = max(self.min_freq_max1_mhz, prev_freq1 - self.freq1_step_mhz)
+                    new_cap1 = max(self.min_boost_cap_pct, prev_cap1 - self.step_size_pct)
+                    new_cap = new_cap1
                     new_freq = prev_freq
-                payload: dict[str, Any] = {
-                    "cpu_boost_cap_pct": new_cap,
-                    "perf_boost_mode": new_mode,
-                }
-                if new_freq > 0:
-                    payload["cpu_freq_max_mhz"] = new_freq
+                    new_mode = prev_mode if self.preserve_efficient_boost else 0
+                    payload: dict[str, Any] = {
+                        "cpu_boost_cap_pct": new_cap,
+                        "cpu_boost_cap1_pct": new_cap1,
+                        "perf_boost_mode": new_mode,
+                        "cpu_freq_max1_mhz": new_freq1,
+                    }
+                    if new_freq > 0:
+                        payload["cpu_freq_max_mhz"] = new_freq
+                else:
+                    new_cap = max(self.min_boost_cap_pct, prev_cap - self.step_size_pct)
+                    new_cap1 = prev_cap1
+                    new_freq1 = prev_freq1
+                    if self.preserve_efficient_boost and prev_freq > 0:
+                        new_mode = prev_mode
+                        new_freq = max(self.min_freq_max_mhz, prev_freq - self.freq_step_mhz)
+                    else:
+                        new_mode = 0
+                        new_freq = prev_freq
+                    payload = {
+                        "cpu_boost_cap_pct": new_cap,
+                        "perf_boost_mode": new_mode,
+                    }
+                    if new_freq > 0:
+                        payload["cpu_freq_max_mhz"] = new_freq
+
                 callback_result: dict[str, Any] | None = None
                 if self.on_step_down is not None:
                     callback_result = self.on_step_down(payload)
 
                 self.current_boost_cap_pct = new_cap
+                self.current_boost_cap1_pct = new_cap1
                 self.current_perf_boost_mode = new_mode
                 self.current_freq_max_mhz = new_freq
+                self.current_freq_max1_mhz = new_freq1
                 self.step_down_count += 1
                 self._last_step_down_ts = now
                 self._high_load_since = now
 
+                if watts_exceeded and thermal_idx < THERMAL_STEP_DOWN_THRESHOLD:
+                    trigger_reason = "pkg_watts"
+                elif watts_exceeded:
+                    trigger_reason = "thermal_and_watts"
+                else:
+                    trigger_reason = "thermal_load"
+
+                from_state: dict[str, Any] = {
+                    "cpu_boost_cap_pct": prev_cap,
+                    "perf_boost_mode": prev_mode,
+                    "cpu_freq_max_mhz": prev_freq,
+                }
+                if hybrid_pcore_mode:
+                    from_state["cpu_boost_cap1_pct"] = prev_cap1
+                    from_state["cpu_freq_max1_mhz"] = prev_freq1
+
                 event = {
                     "ts_ms": int(time.time() * 1000),
                     "event": "THERMAL_STEP_DOWN",
+                    "trigger_reason": trigger_reason,
                     "thermal_load_index": thermal_idx,
                     "thermal_state": thermal_state,
+                    "pkg_watts": pkg_watts,
+                    "max_pkg_watts": self.max_pkg_watts,
                     "sustained_seconds": round(sustained, 2),
                     "step_number": self.step_down_count,
-                    "from": {
-                        "cpu_boost_cap_pct": prev_cap,
-                        "perf_boost_mode": prev_mode,
-                        "cpu_freq_max_mhz": prev_freq,
-                    },
+                    "from": from_state,
                     "to": payload,
                     "callback_result": callback_result,
                 }
@@ -285,6 +371,11 @@ class ThermalGovernor:
         flex_breaches = int(summary.get("flex_mode_breaches") or 0)
         temp_peak = _opt_float(summary.get("temp_peak_c"))
         temp_static = bool(summary.get("thermal_sensor_static", False))
+        pkg_watts_avg = _opt_float(summary.get("pkg_watts_avg"))
+        pkg_watts_peak = _opt_float(summary.get("pkg_watts_peak"))
+        cpu_watts_avg = _opt_float(summary.get("cpu_watts_avg"))
+        igpu_watts_avg = _opt_float(summary.get("igpu_watts_avg"))
+        shared_vram_peak_mb = _opt_float(summary.get("shared_vram_peak_mb"))
         tool_ram_avg = _opt_float(summary.get("tool_ram_avg_mb"))
         tool_cpu_avg = _opt_float(summary.get("tool_cpu_avg_pct"))
 
@@ -298,6 +389,7 @@ class ThermalGovernor:
                 cpu_freq_pct=cpu_freq_avg,
                 temp_c=temp_peak,
                 temp_static=temp_static,
+                pkg_watts=pkg_watts_avg,
             )
 
         gpu_saturated = (
@@ -395,6 +487,25 @@ class ThermalGovernor:
                 f"(promedio {cpu_freq_avg:.1f}%), compitiendo por el TDP compartido con la iGPU."
             )
 
+        if pkg_watts_avg is not None or pkg_watts_peak is not None:
+            power_parts: list[str] = []
+            if pkg_watts_avg is not None and pkg_watts_peak is not None:
+                power_parts.append(f"PKG avg={pkg_watts_avg:.1f} W / peak={pkg_watts_peak:.1f} W")
+            elif pkg_watts_avg is not None:
+                power_parts.append(f"PKG avg={pkg_watts_avg:.1f} W")
+            elif pkg_watts_peak is not None:
+                power_parts.append(f"PKG peak={pkg_watts_peak:.1f} W")
+            if cpu_watts_avg is not None:
+                power_parts.append(f"CPU={cpu_watts_avg:.1f} W")
+            if igpu_watts_avg is not None:
+                power_parts.append(f"iGPU={igpu_watts_avg:.1f} W")
+            findings.append(f"Potencia real medida (EMI RAPL): {', '.join(power_parts)}.")
+
+        if shared_vram_peak_mb is not None:
+            findings.append(
+                f"VRAM compartida pico asignada a la iGPU: {shared_vram_peak_mb:.1f} MB."
+            )
+
         if tool_ram_avg is not None or tool_cpu_avg is not None:
             findings.append(
                 f"Overhead propio de igpu-forge: RAM={tool_ram_avg} MB, CPU={tool_cpu_avg}% (telemetria PDH cero-fork)."
@@ -440,6 +551,8 @@ class ThermalGovernor:
             "flex_mode_assessment": flex_mode_assessment,
             "governor_step_downs": self.step_down_count,
             "final_cpu_boost_cap_pct": self.current_boost_cap_pct,
+            "final_cpu_boost_cap1_pct": self.current_boost_cap1_pct,
+            "final_cpu_freq_max1_mhz": self.current_freq_max1_mhz,
             "final_perf_boost_mode": self.current_perf_boost_mode,
             "findings": findings,
             "next_actions": next_actions,

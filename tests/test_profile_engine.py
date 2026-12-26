@@ -11,6 +11,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from igpu_forge.cli import _format_live_line, _format_power_summary_line
 from igpu_forge.core.profile_engine import ProfileEngine, select_hardware_profile_id
 from tests.fakes import make_entry_8gb_hw, make_high_apu_32gb_hw, make_mid_24gb_flex_hw
 
@@ -43,12 +44,14 @@ class TestProfileEngine(unittest.TestCase):
         self.assertEqual(resolved.dual_channel_ceiling_mb, 16384.0)
         self.assertLessEqual(resolved.working_set_budget_mb, 14500)
         self.assertEqual(resolved.fps_cap, 60)
+        self.assertEqual(resolved.target_pkg_watts, 22.0)
 
         as_dict = resolved.to_dict()["system_tuning"]
         self.assertEqual(as_dict["cpu_freq_max1_mhz"], 2100)
         self.assertEqual(as_dict["cpu_boost_cap1_pct"], 78)
         self.assertEqual(as_dict["perf_epp"], 85)
         self.assertEqual(as_dict["perf_epp1"], 70)
+        self.assertEqual(as_dict["target_pkg_watts"], 22.0)
 
     def test_thermal_modes_balanced_and_perf_hybrid_fields(self) -> None:
         hw = make_mid_24gb_flex_hw(refresh_hz=60)
@@ -194,7 +197,76 @@ class TestProfileEngine(unittest.TestCase):
         self.assertEqual(resolved.cpu_freq_max1_mhz, 2000)
         self.assertEqual(resolved.perf_epp, 90)
         self.assertEqual(resolved.perf_epp1, 75)
+        self.assertEqual(resolved.scale_mode, "sgsr")
+        self.assertEqual(resolved.target_pkg_watts, 18.0)
+        self.assertEqual(resolved.to_dict()["system_tuning"]["target_pkg_watts"], 18.0)
         self.assertTrue(resolved.frame_rate_limiter_enabled)
+
+    def test_target_pkg_watts_across_all_hardware_profiles(self) -> None:
+        mid = make_mid_24gb_flex_hw()
+        entry = make_entry_8gb_hw()
+        high = make_high_apu_32gb_hw()
+
+        self.assertEqual(self.engine.resolve(mid, thermal_mode="tdp-gpu").target_pkg_watts, 26.0)
+
+        entry_ss = self.engine.resolve(entry, thermal_mode="screen-safe")
+        self.assertEqual(entry_ss.scale_mode, "sgsr")
+        self.assertEqual(entry_ss.target_pkg_watts, 15.0)
+        self.assertEqual(self.engine.resolve(entry, thermal_mode="cool").target_pkg_watts, 18.0)
+        self.assertEqual(self.engine.resolve(entry, thermal_mode="tdp-gpu").target_pkg_watts, 20.0)
+
+        high_ss = self.engine.resolve(high, thermal_mode="screen-safe")
+        self.assertEqual(high_ss.scale_mode, "sgsr")
+        self.assertEqual(high_ss.target_pkg_watts, 24.0)
+        self.assertEqual(self.engine.resolve(high, thermal_mode="cool").target_pkg_watts, 28.0)
+        self.assertEqual(self.engine.resolve(high, thermal_mode="tdp-gpu").target_pkg_watts, 35.0)
+
+    def test_cli_live_hud_and_power_summary_formatting(self) -> None:
+        live = {
+            "primary_game": "Game.exe",
+            "game_fps_live": 45.2,
+            "game_fps_1pct_low": 36.4,
+            "gpu_util_pct": 88.0,
+            "game_gpu_busy_ms": 18.5,
+            "cpu_util_pct": 42.0,
+            "cpu_freq_pct": 85.0,
+            "ram_used_mb": 12288.0,
+            "dual_channel_ceiling_mb": 16384.0,
+            "in_dual_channel_zone": True,
+            "shared_vram_mb": 3584.0,
+            "pkg_watts": 19.4,
+            "cpu_watts": 8.2,
+            "igpu_watts": 9.1,
+            "magpie_scaling": True,
+            "thermal_state": "TIBIO",
+            "thermal_load_index": 58.0,
+            "tool_ram_mb": 32.0,
+            "tool_cpu_pct": 0.4,
+        }
+        line_on = _format_live_line(live, governor_cap_pct=70, governor_steps=1, target_process=None, show_magpie_status=True)
+        self.assertIn("VRAM 3.5G", line_on)
+        self.assertIn("W 19.4W(C:8.2 G:9.1)", line_on)
+        self.assertIn("Magpie:ON", line_on)
+
+        live_off = dict(live, magpie_scaling=False)
+        line_off = _format_live_line(live_off, governor_cap_pct=70, governor_steps=0, target_process=None, show_magpie_status=True)
+        self.assertIn("Magpie:OFF", line_off)
+
+        line_hidden = _format_live_line(live, governor_cap_pct=70, governor_steps=0, target_process=None, show_magpie_status=False)
+        self.assertNotIn("Magpie:", line_hidden)
+
+        summary_line = _format_power_summary_line({
+            "pkg_watts_avg": 18.5,
+            "pkg_watts_peak": 24.2,
+            "cpu_watts_avg": 7.4,
+            "igpu_watts_avg": 8.9,
+            "shared_vram_peak_mb": 3840.0,
+        })
+        self.assertEqual(
+            summary_line,
+            "Potencia   : PKG avg=18.5 W (pico 24.2 W) | CPU=7.4 W | iGPU=8.9 W | VRAM compartida pico=3.75 GB",
+        )
+        self.assertIsNone(_format_power_summary_line({"sample_count": 10}))
 
     def test_invalid_arguments_raise_value_error(self) -> None:
         hw = make_mid_24gb_flex_hw()

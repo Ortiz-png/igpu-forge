@@ -19,6 +19,7 @@ from igpu_forge.adapters.telemetry import (
     WinPerfCollector,
     parse_presentmon_row,
 )
+from igpu_forge.adapters.telemetry.intel_igcl import IntelIgclProbe
 from igpu_forge.core.contracts import TelemetryCollector
 from igpu_forge.core.feedback_engine import analyze_and_tune, parse_human_feedback
 from igpu_forge.core.telemetry_bus import (
@@ -352,6 +353,84 @@ class TestTelemetryBus(unittest.TestCase):
             self.assertAlmostEqual(snap["tool_ram_mb"], 21.0, places=1)
             self.assertEqual(snap["sample_count"], 51)
 
+    def test_power_vram_magpie_and_gpu_clock_aggregation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bus = TelemetryBus("sess_v06", Path(tmpdir), dual_channel_ceiling_mb=16384.0)
+            t0 = 1_798_270_000_000
+
+            samples = [
+                {
+                    "ts_ms": t0,
+                    "source": "win_perf",
+                    "gpu_util_pct": 60.0,
+                    "pkg_watts": 20.0,
+                    "cpu_watts": 12.0,
+                    "igpu_watts": 5.5,
+                    "shared_vram_mb": 1024.5,
+                    "magpie_scaling": False,
+                    "gpu_clock_mhz": 900.0,
+                },
+                {
+                    "ts_ms": t0 + 1000,
+                    "source": "win_perf",
+                    "gpu_util_pct": 85.0,
+                    "pkg_watts": 30.0,
+                    "cpu_watts": 16.0,
+                    "igpu_watts": 9.5,
+                    "shared_vram_mb": 2048.0,
+                    "magpie_scaling": True,
+                    "gpu_clock_mhz": 1150.0,
+                },
+                {
+                    "ts_ms": t0 + 2000,
+                    "source": "win_perf",
+                    "gpu_util_pct": 92.0,
+                    "pkg_watts": 34.0,
+                    "cpu_watts": 18.0,
+                    "igpu_watts": 11.0,
+                    "shared_vram_mb": 1800.0,
+                    "magpie_scaling": True,
+                    "gpu_clock_mhz": 1250.0,
+                },
+                {
+                    "ts_ms": t0 + 3000,
+                    "source": "win_perf",
+                    "gpu_util_pct": 70.0,
+                    "pkg_watts": 24.0,
+                    "cpu_watts": 14.0,
+                    "igpu_watts": 6.0,
+                    "shared_vram_mb": 1536.0,
+                    "magpie_scaling": True,
+                    "gpu_clock_mhz": 1100.0,
+                },
+            ]
+            for s in samples:
+                bus.publish(s)
+
+            live = bus.snapshot_live()
+            self.assertAlmostEqual(live["pkg_watts"], 27.0, places=2)
+            self.assertAlmostEqual(live["cpu_watts"], 15.0, places=2)
+            self.assertAlmostEqual(live["igpu_watts"], 8.0, places=2)
+            self.assertAlmostEqual(live["shared_vram_mb"], 1536.0, places=1)
+            self.assertTrue(live["magpie_scaling"])
+            self.assertAlmostEqual(live["gpu_clock_mhz"], 1100.0, places=1)
+
+            summary = bus.summarize()
+            self.assertAlmostEqual(summary["pkg_watts_avg"], 27.0, places=2)
+            self.assertAlmostEqual(summary["pkg_watts_peak"], 34.0, places=2)
+            self.assertAlmostEqual(summary["cpu_watts_avg"], 15.0, places=2)
+            self.assertAlmostEqual(summary["igpu_watts_avg"], 8.0, places=2)
+            self.assertAlmostEqual(summary["shared_vram_peak_mb"], 2048.0, places=1)
+            self.assertAlmostEqual(summary["magpie_scaling_pct"], 75.0, places=1)
+            self.assertAlmostEqual(summary["gpu_clock_avg_mhz"], 1100.0, places=1)
+
+            replayed = analyze_jsonl_file(bus.jsonl_path, dual_channel_ceiling_mb=16384.0)
+            self.assertEqual(replayed["pkg_watts_avg"], summary["pkg_watts_avg"])
+            self.assertEqual(replayed["pkg_watts_peak"], summary["pkg_watts_peak"])
+            self.assertEqual(replayed["shared_vram_peak_mb"], summary["shared_vram_peak_mb"])
+            self.assertEqual(replayed["magpie_scaling_pct"], summary["magpie_scaling_pct"])
+            self.assertEqual(replayed["gpu_clock_avg_mhz"], summary["gpu_clock_avg_mhz"])
+
 
 class TestCollectors(unittest.TestCase):
     def test_protocol_conformance_and_stubs(self) -> None:
@@ -401,6 +480,14 @@ class TestCollectors(unittest.TestCase):
             self.assertIsNotNone(sample["tool_cpu_pct"])
             self.assertGreaterEqual(sample["tool_cpu_pct"], 0.0)
             self.assertIsInstance(sample["thermal_sensor_static"], bool)
+            self.assertIsNotNone(sample["pkg_watts"], "Windows 11 EMI RAPL pkg_watts should be present")
+            self.assertGreaterEqual(sample["pkg_watts"], 0.0)
+            self.assertIn("cpu_watts", sample)
+            self.assertIn("igpu_watts", sample)
+            self.assertIsNotNone(sample["shared_vram_mb"], "GPU Adapter Memory shared_vram_mb should be present")
+            self.assertGreaterEqual(sample["shared_vram_mb"], 0.0)
+            self.assertIsInstance(sample["magpie_scaling"], bool)
+            self.assertIn("gpu_clock_mhz", sample)
             if sample["temp_c"] is not None:
                 self.assertGreater(sample["temp_c"], 5.0)
                 self.assertLess(sample["temp_c"], 120.0)
@@ -421,6 +508,25 @@ class TestCollectors(unittest.TestCase):
             self.assertIsNotNone(received[0]["tool_ram_mb"])
         finally:
             collector.stop()
+
+    def test_intel_igcl_probe_init_read_and_idempotent_close(self) -> None:
+        probe = IntelIgclProbe()
+        try:
+            self.assertIsInstance(probe.supported, bool)
+            reading = probe.read()
+            self.assertIn("temp_c", reading)
+            self.assertIn("gpu_clock_mhz", reading)
+            if reading["temp_c"] is not None:
+                self.assertGreater(reading["temp_c"], -10.0)
+                self.assertLess(reading["temp_c"], 140.0)
+            if reading["gpu_clock_mhz"] is not None:
+                self.assertGreater(reading["gpu_clock_mhz"], 0.0)
+        finally:
+            probe.close()
+            # Idempotent second close must not raise
+            probe.close()
+        self.assertFalse(probe.supported)
+        self.assertEqual(probe.read(), {"temp_c": None, "gpu_clock_mhz": None})
 
 
 class TestFeedbackEngine(unittest.TestCase):
@@ -721,6 +827,99 @@ class TestThermalGovernor(unittest.TestCase):
             self.assertTrue(out_path.is_file())
             loaded = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(loaded["bottleneck"], "FLEX_MODE_RAM_AND_GPU")
+
+    def test_compute_thermal_load_anchored_by_pkg_watts(self) -> None:
+        idx_tibio, state_tibio = compute_thermal_load(10.0, 4.0, 10.0, 50.0, pkg_watts=18.5)
+        self.assertGreaterEqual(idx_tibio, 55.0)
+        self.assertEqual(state_tibio, "TIBIO")
+
+        idx_hot, state_hot = compute_thermal_load(15.0, 5.0, 15.0, 60.0, pkg_watts=25.0)
+        self.assertGreaterEqual(idx_hot, 72.0)
+        self.assertEqual(state_hot, "CALIENTE")
+
+        idx_sat, state_sat = compute_thermal_load(20.0, 6.0, 20.0, 65.0, pkg_watts=33.0)
+        self.assertGreaterEqual(idx_sat, 88.0)
+        self.assertEqual(state_sat, "SATURADO")
+
+    def test_governor_pcore_step_down_on_sustained_pkg_watts_and_diagnosis_power(self) -> None:
+        now = [500.0]
+        applied: list[dict] = []
+
+        def fake_clock() -> float:
+            return now[0]
+
+        def on_step_down(payload: dict) -> dict:
+            applied.append(dict(payload))
+            return {"ok": True, "applied": payload}
+
+        gov = ThermalGovernor(
+            initial_boost_cap_pct=85,
+            initial_perf_boost_mode=1,
+            on_step_down=on_step_down,
+            sustained_seconds=15.0,
+            cooldown_seconds=45.0,
+            initial_freq_max_mhz=3000,
+            initial_freq_max1_mhz=2100,
+            max_pkg_watts=26.0,
+            preserve_efficient_boost=True,
+            clock=fake_clock,
+        )
+
+        # Thermal index below 78, but pkg_watts > max_pkg_watts (29.5 W > 26.0 W)
+        over_watts_snap = {
+            "thermal_load_index": 70.0,
+            "thermal_state": "CALIENTE",
+            "pkg_watts": 29.5,
+            "in_dual_channel_zone": True,
+        }
+
+        self.assertIsNone(gov.evaluate(over_watts_snap))
+        now[0] = 510.0
+        self.assertIsNone(gov.evaluate(over_watts_snap))
+
+        # Sustained 16s >= 15s -> Step-down #1: P-core 2100 -> 1850 MHz, cap1 85 -> 80%, E-core unchanged (3000)
+        now[0] = 516.0
+        ev1 = gov.evaluate(over_watts_snap)
+        self.assertIsNotNone(ev1)
+        assert ev1 is not None
+        self.assertEqual(ev1["event"], "THERMAL_STEP_DOWN")
+        self.assertEqual(ev1["trigger_reason"], "pkg_watts")
+        self.assertEqual(ev1["to"]["cpu_freq_max1_mhz"], 1850)
+        self.assertEqual(ev1["to"]["cpu_boost_cap1_pct"], 80)
+        self.assertEqual(ev1["to"]["cpu_freq_max_mhz"], 3000)
+        self.assertEqual(ev1["to"]["perf_boost_mode"], 1)
+        self.assertEqual(applied[0]["cpu_freq_max1_mhz"], 1850)
+        self.assertEqual(applied[0]["cpu_boost_cap1_pct"], 80)
+
+        # After cooldown (t=565, 49s >= 45s) -> Step-down #2: P-core 1850 -> 1700 MHz (floor!), cap1 80 -> 75%
+        now[0] = 565.0
+        ev2 = gov.evaluate(over_watts_snap)
+        self.assertIsNotNone(ev2)
+        assert ev2 is not None
+        self.assertEqual(ev2["to"]["cpu_freq_max1_mhz"], 1700)
+        self.assertEqual(ev2["to"]["cpu_boost_cap1_pct"], 75)
+        self.assertEqual(gov.current_freq_max1_mhz, 1700)
+        self.assertEqual(gov.current_boost_cap1_pct, 75)
+
+        # Verify build_diagnosis includes real watts & shared VRAM peak findings
+        diag = gov.build_diagnosis(
+            {
+                "session_id": "sess-watts",
+                "gpu_util_avg_pct": 85.0,
+                "pkg_watts_avg": 27.4,
+                "pkg_watts_peak": 34.8,
+                "cpu_watts_avg": 15.2,
+                "igpu_watts_avg": 8.6,
+                "shared_vram_peak_mb": 2450.5,
+            },
+            _make_reference_profile(),
+        )
+        findings_blob = "\n".join(diag["findings"])
+        self.assertIn("27.4 W", findings_blob)
+        self.assertIn("34.8 W", findings_blob)
+        self.assertIn("15.2 W", findings_blob)
+        self.assertIn("8.6 W", findings_blob)
+        self.assertIn("2450.5 MB", findings_blob)
 
 
 if __name__ == "__main__":

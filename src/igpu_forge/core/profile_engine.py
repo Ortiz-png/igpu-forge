@@ -8,7 +8,7 @@ from typing import Any
 
 from igpu_forge.core.models import HardwareProfile, MonitorInfo, ResolvedProfile
 
-VALID_SCALE_MODES = ("fsr1", "nis", "cas", "lanczos")
+VALID_SCALE_MODES = ("sgsr", "fsr1", "nis", "cas", "lanczos")
 VALID_THERMAL_MODES = ("screen-safe", "cool", "tdp-gpu", "smart", "balanced", "perf")
 VALID_PRESETS = ("heavy", "max")
 PRESET_TO_GAME_PROFILE = {
@@ -155,6 +155,9 @@ class ProfileEngine:
         perf_epp1 = int(sys_cfg["perf_epp1"]) if sys_cfg.get("perf_epp1") is not None else None
         intel_gfx_power = int(sys_cfg.get("intel_gfx_power", 1))
         power_overlay: str | None = str(sys_cfg["power_overlay"]).strip().lower() if sys_cfg.get("power_overlay") else None
+        target_pkg_watts: float | None = (
+            float(sys_cfg["target_pkg_watts"]) if sys_cfg.get("target_pkg_watts") is not None else None
+        )
         frame_rate_limiter_enabled = bool(thermal_clean in ("cool", "screen-safe"))
 
         # Aplicar bloque thermal_modes del perfil de hardware si existe
@@ -179,6 +182,8 @@ class ProfileEngine:
                 perf_epp1 = int(t_cfg["perf_epp1"])
             if t_cfg.get("intel_gfx_power") is not None:
                 intel_gfx_power = int(t_cfg["intel_gfx_power"])
+            if t_cfg.get("target_pkg_watts") is not None:
+                target_pkg_watts = float(t_cfg["target_pkg_watts"])
             if t_cfg.get("scale_mode"):
                 scale_mode = str(t_cfg["scale_mode"]).lower()
             if t_cfg.get("sharpness") is not None:
@@ -262,10 +267,11 @@ class ProfileEngine:
         e_epp_label = f" EPP={perf_epp}" if perf_epp is not None else ""
         p_epp_label = f" EPP={perf_epp1}" if perf_epp1 is not None else ""
         p_cap_label = f" cap={cpu_boost_cap1_pct}%" if cpu_boost_cap1_pct is not None else ""
+        tdp_label = f", techo PKG={target_pkg_watts:.0f}W" if target_pkg_watts is not None else ""
         notes.append(
             f"Modo termico '{thermal_clean}': E-cores={e_freq_label} cap={cpu_boost_cap_pct}%{e_epp_label} | "
             f"P-cores={p_freq_label}{p_cap_label}{p_epp_label} | "
-            f"PERFBOOSTMODE={perf_boost_mode}, Intel GFX={intel_gfx_power}, "
+            f"PERFBOOSTMODE={perf_boost_mode}, Intel GFX={intel_gfx_power}{tdp_label}, "
             f"Magpie FPS limiter={'ON' if frame_rate_limiter_enabled else 'OFF'} ({fps_cap} FPS)."
         )
 
@@ -294,6 +300,7 @@ class ProfileEngine:
             perf_epp1=perf_epp1,
             intel_gfx_power=intel_gfx_power,
             power_overlay=power_overlay,
+            target_pkg_watts=target_pkg_watts,
             frame_rate_limiter_enabled=frame_rate_limiter_enabled,
             raw_profile=raw_hw,
             game_profile_id=resolved_game_id,

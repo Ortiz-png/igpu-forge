@@ -158,6 +158,7 @@ class ResolvedProfile:
     perf_epp1: int | None = None
     intel_gfx_power: int = 1
     power_overlay: str | None = None
+    target_pkg_watts: float | None = None
     frame_rate_limiter_enabled: bool = True
     raw_profile: dict[str, Any] = field(default_factory=dict)
     game_profile_id: str | None = None
@@ -198,6 +199,7 @@ class ResolvedProfile:
                 "perf_epp1": self.perf_epp1,
                 "intel_gfx_power": self.intel_gfx_power,
                 "power_overlay": self.power_overlay,
+                "target_pkg_watts": self.target_pkg_watts,
                 "working_set_budget_mb": self.working_set_budget_mb,
                 "flex_mode_aware": self.flex_mode_aware,
                 "dual_channel_ceiling_mb": self.dual_channel_ceiling_mb,

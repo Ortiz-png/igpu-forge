@@ -1,4 +1,4 @@
-"""Zero-fork native Windows PDH, memory, foreground process, self-overhead, and ACPI thermal collector."""
+"""Zero-fork native Windows PDH (GPU/CPU/EMI RAPL/VRAM), memory, Magpie, IGCL, and ACPI collector."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable
 
+from .intel_igcl import IntelIgclProbe
+
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
@@ -24,11 +26,15 @@ _PDH_FMT_DOUBLE = 0x00000200
 _PDH_FMT_NOCAP100 = 0x00008000
 
 _GPU_3D_COUNTER = r"\GPU Engine(*engtype_3D)\Utilization Percentage"
+_GPU_SHARED_MEM_COUNTER = r"\GPU Adapter Memory(*)\Shared Usage"
+_ENERGY_POWER_COUNTER = r"\Energy Meter(*)\Power"
 _CPU_UTIL_COUNTER = r"\Processor Information(_Total)\% Processor Utility"
 _CPU_UTIL_FALLBACK_COUNTER = r"\Processor(_Total)\% Processor Time"
 _CPU_FREQ_COUNTER = r"\Processor Information(_Total)\% of Maximum Frequency"
 _THERMAL_HP_COUNTER = r"\Thermal Zone Information(*)\High Precision Temperature"
 _THERMAL_STD_COUNTER = r"\Thermal Zone Information(*)\Temperature"
+
+_MAGPIE_CLASS_PREFIX = "Window_Magpie_"
 
 
 class _MemoryStatusEx(ctypes.Structure):
@@ -182,6 +188,65 @@ def read_foreground_process_name() -> str | None:
         return None
 
 
+def detect_magpie_scaling() -> bool:
+    """Return True if a visible Magpie fullscreen overlay window (`Window_Magpie_*`) is active."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        user32.EnumWindows.argtypes = [enum_proc_t, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetClassNameW.argtypes = [wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+
+        found = False
+        class_buf = ctypes.create_unicode_buffer(128)
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            nonlocal found
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetClassNameW(hwnd, class_buf, 128)
+            if length > 0 and class_buf.value.startswith(_MAGPIE_CLASS_PREFIX):
+                found = True
+                return False
+            return True
+
+        cb = enum_proc_t(_enum_cb)
+        user32.EnumWindows(cb, 0)
+        return found
+    except Exception:
+        return False
+
+
+def _parse_energy_power_items(
+    items: list[tuple[str, float]],
+) -> tuple[float | None, float | None, float | None]:
+    """Parse Windows 11 EMI RAPL `\\Energy Meter(*)\\Power` milliwatt samples into watts."""
+    pkg_mw: list[float] = []
+    pp0_mw: list[float] = []
+    pp1_mw: list[float] = []
+
+    for name, raw_val in items:
+        upper = name.upper()
+        clamped_mw = max(0.0, raw_val)
+        if "PKG" in upper:
+            pkg_mw.append(clamped_mw)
+        elif "PP0" in upper:
+            pp0_mw.append(clamped_mw)
+        elif "PP1" in upper:
+            pp1_mw.append(clamped_mw)
+
+    pkg_watts = round(sum(pkg_mw) / 1000.0, 2) if pkg_mw else None
+    cpu_watts = round(sum(pp0_mw) / 1000.0, 2) if pp0_mw else None
+    igpu_watts = round(sum(pp1_mw) / 1000.0, 2) if pp1_mw else None
+    return pkg_watts, cpu_watts, igpu_watts
+
+
 def read_self_memory_mb() -> float | None:
     """Return working-set RAM (MB) of the current Python/igpu-forge process via psapi.dll."""
     if sys.platform != "win32":
@@ -279,6 +344,8 @@ class _PdhSession:
         self._pdh: Any = None
         self._query: ctypes.c_void_p | None = None
         self._gpu_counter: ctypes.c_void_p | None = None
+        self._gpu_shared_mem_counter: ctypes.c_void_p | None = None
+        self._energy_counter: ctypes.c_void_p | None = None
         self._cpu_util_counter: ctypes.c_void_p | None = None
         self._cpu_freq_counter: ctypes.c_void_p | None = None
         self._thermal_hp_counter: ctypes.c_void_p | None = None
@@ -356,6 +423,8 @@ class _PdhSession:
             self._query = query
 
             self._gpu_counter = self._add_counter(_GPU_3D_COUNTER, required=True)
+            self._gpu_shared_mem_counter = self._add_counter(_GPU_SHARED_MEM_COUNTER, required=False)
+            self._energy_counter = self._add_counter(_ENERGY_POWER_COUNTER, required=False)
             self._cpu_util_counter = self._add_counter(_CPU_UTIL_COUNTER, required=False)
             if self._cpu_util_counter is None:
                 self._cpu_util_counter = self._add_counter(_CPU_UTIL_FALLBACK_COUNTER, required=True)
@@ -387,7 +456,7 @@ class _PdhSession:
             return None
         return _finite_float(val.u.doubleValue)
 
-    def _read_array_values(self, counter: ctypes.c_void_p | None, fmt: int) -> list[float]:
+    def _read_array_items(self, counter: ctypes.c_void_p | None, fmt: int) -> list[tuple[str, float]]:
         if self._pdh is None or counter is None:
             return []
         for _ in range(2):
@@ -419,25 +488,34 @@ class _PdhSession:
                 return []
 
             items = ctypes.cast(raw_buf, ctypes.POINTER(_PdhFmtCounterValueItemW))
-            values: list[float] = []
+            parsed_items: list[tuple[str, float]] = []
             for idx in range(item_count.value):
-                fmt_val = items[idx].FmtValue
+                item = items[idx]
+                fmt_val = item.FmtValue
                 if fmt_val.CStatus in (_PDH_CSTATUS_VALID_DATA, _PDH_CSTATUS_NEW_DATA):
                     parsed = _finite_float(fmt_val.u.doubleValue)
                     if parsed is not None:
-                        values.append(parsed)
-            return values
+                        parsed_items.append((item.szName or "", parsed))
+            return parsed_items
         return []
 
+    def _read_array_values(self, counter: ctypes.c_void_p | None, fmt: int) -> list[float]:
+        return [val for _, val in self._read_array_items(counter, fmt)]
+
     def read(self) -> dict[str, float | None]:
-        """Collect one PDH sample for GPU 3D util, CPU util, CPU freq %, and ACPI temp."""
+        """Collect one PDH sample for GPU/CPU, EMI RAPL watts, shared VRAM, and ACPI temp."""
+        empty: dict[str, float | None] = {
+            "gpu_util_pct": None,
+            "cpu_util_pct": None,
+            "cpu_freq_pct": None,
+            "temp_c": None,
+            "pkg_watts": None,
+            "cpu_watts": None,
+            "igpu_watts": None,
+            "shared_vram_mb": None,
+        }
         if self._pdh is None or self._query is None:
-            return {
-                "gpu_util_pct": None,
-                "cpu_util_pct": None,
-                "cpu_freq_pct": None,
-                "temp_c": None,
-            }
+            return empty
 
         # Ensure rate counters have a non-zero delta after initial prime.
         if self._primed_at is not None:
@@ -450,12 +528,7 @@ class _PdhSession:
         if status != _PDH_ERROR_SUCCESS:
             self.error_count += 1
             self.last_error = f"PdhCollectQueryData failed: 0x{status:08X}"
-            return {
-                "gpu_util_pct": None,
-                "cpu_util_pct": None,
-                "cpu_freq_pct": None,
-                "temp_c": None,
-            }
+            return empty
 
         gpu_util_pct: float | None = None
         if self._gpu_counter is not None:
@@ -464,6 +537,20 @@ class _PdhSession:
                 gpu_util_pct = round(max(0.0, min(100.0, sum(gpu_items))), 2)
             else:
                 gpu_util_pct = 0.0
+
+        pkg_watts: float | None = None
+        cpu_watts: float | None = None
+        igpu_watts: float | None = None
+        if self._energy_counter is not None:
+            energy_items = self._read_array_items(self._energy_counter, _PDH_FMT_DOUBLE)
+            if energy_items:
+                pkg_watts, cpu_watts, igpu_watts = _parse_energy_power_items(energy_items)
+
+        shared_vram_mb: float | None = None
+        if self._gpu_shared_mem_counter is not None:
+            vram_items = self._read_array_values(self._gpu_shared_mem_counter, _PDH_FMT_DOUBLE)
+            if vram_items:
+                shared_vram_mb = round(max(0.0, max(vram_items)) / (1024.0 * 1024.0), 1)
 
         cpu_util_raw = self._read_scalar(self._cpu_util_counter, _PDH_FMT_DOUBLE | _PDH_FMT_NOCAP100)
         cpu_util_pct = (
@@ -500,6 +587,10 @@ class _PdhSession:
             "cpu_util_pct": cpu_util_pct,
             "cpu_freq_pct": cpu_freq_pct,
             "temp_c": temp_c,
+            "pkg_watts": pkg_watts,
+            "cpu_watts": cpu_watts,
+            "igpu_watts": igpu_watts,
+            "shared_vram_mb": shared_vram_mb,
         }
 
     def close(self) -> None:
@@ -510,6 +601,8 @@ class _PdhSession:
                 pass
         self._query = None
         self._gpu_counter = None
+        self._gpu_shared_mem_counter = None
+        self._energy_counter = None
         self._cpu_util_counter = None
         self._cpu_freq_counter = None
         self._thermal_hp_counter = None
@@ -568,6 +661,8 @@ class WinPerfCollector:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._pdh: _PdhSession | None = None
+        self._igcl: IntelIgclProbe | None = None
+        self._igcl_initialized = False
         self._overhead = _SelfOverheadTracker()
         self._temp_history: list[float] = []
         self._gpu_history: list[float] = []
@@ -589,6 +684,16 @@ class WinPerfCollector:
             self._pdh = _PdhSession()
         return self._pdh
 
+    def _ensure_igcl(self) -> IntelIgclProbe | None:
+        if not self._igcl_initialized:
+            self._igcl_initialized = True
+            if sys.platform == "win32":
+                try:
+                    self._igcl = IntelIgclProbe()
+                except Exception:
+                    self._igcl = None
+        return self._igcl
+
     def collect_once(
         self,
         target_process: str | None = None,
@@ -597,37 +702,53 @@ class WinPerfCollector:
     ) -> dict[str, Any]:
         """Collect a single zero-fork native Windows telemetry sample synchronously."""
         _ = force_cim  # Kept for API backward compatibility; no subprocess/CIM is spawned.
+        igcl_temp_c: float | None = None
+        gpu_clock_mhz: float | None = None
         with self._lock:
             pdh = self._ensure_pdh()
             pdh_data = pdh.read()
+            igcl = self._ensure_igcl()
+            if igcl is not None and igcl.supported:
+                igcl_data = igcl.read()
+                igcl_temp_c = igcl_data.get("temp_c")
+                gpu_clock_mhz = igcl_data.get("gpu_clock_mhz")
             tool_ram_mb, tool_cpu_pct = self._overhead.sample()
 
         ram_used_mb, _ = read_memory_status_mb()
         fg_process = read_foreground_process_name()
+        magpie_scaling = detect_magpie_scaling()
 
         gpu_util_pct = pdh_data["gpu_util_pct"]
         cpu_util_pct = pdh_data["cpu_util_pct"]
         cpu_freq_pct = pdh_data["cpu_freq_pct"]
-        temp_c = pdh_data["temp_c"]
+        pkg_watts = pdh_data["pkg_watts"]
+        cpu_watts = pdh_data["cpu_watts"]
+        igpu_watts = pdh_data["igpu_watts"]
+        shared_vram_mb = pdh_data["shared_vram_mb"]
 
-        with self._lock:
-            if temp_c is not None:
-                self._temp_history.append(temp_c)
-                if len(self._temp_history) > 64:
-                    del self._temp_history[:-64]
-            if gpu_util_pct is not None:
-                self._gpu_history.append(gpu_util_pct)
-                if len(self._gpu_history) > 64:
-                    del self._gpu_history[:-64]
-            if cpu_util_pct is not None:
-                self._cpu_history.append(cpu_util_pct)
-                if len(self._cpu_history) > 64:
-                    del self._cpu_history[:-64]
-            thermal_sensor_static = detect_static_thermal_sensor(
-                self._temp_history,
-                self._gpu_history,
-                self._cpu_history,
-            )
+        if igcl_temp_c is not None:
+            temp_c: float | None = igcl_temp_c
+            thermal_sensor_static = False
+        else:
+            temp_c = pdh_data["temp_c"]
+            with self._lock:
+                if temp_c is not None:
+                    self._temp_history.append(temp_c)
+                    if len(self._temp_history) > 64:
+                        del self._temp_history[:-64]
+                if gpu_util_pct is not None:
+                    self._gpu_history.append(gpu_util_pct)
+                    if len(self._gpu_history) > 64:
+                        del self._gpu_history[:-64]
+                if cpu_util_pct is not None:
+                    self._cpu_history.append(cpu_util_pct)
+                    if len(self._cpu_history) > 64:
+                        del self._cpu_history[:-64]
+                thermal_sensor_static = detect_static_thermal_sensor(
+                    self._temp_history,
+                    self._gpu_history,
+                    self._cpu_history,
+                )
 
         ceiling = self.dual_channel_ceiling_mb
         in_dual_channel_zone: bool | None = None
@@ -651,6 +772,12 @@ class WinPerfCollector:
             "in_dual_channel_zone": in_dual_channel_zone,
             "temp_c": temp_c,
             "thermal_sensor_static": thermal_sensor_static,
+            "pkg_watts": pkg_watts,
+            "cpu_watts": cpu_watts,
+            "igpu_watts": igpu_watts,
+            "shared_vram_mb": shared_vram_mb,
+            "magpie_scaling": magpie_scaling,
+            "gpu_clock_mhz": gpu_clock_mhz,
             "tool_ram_mb": tool_ram_mb,
             "tool_cpu_pct": tool_cpu_pct,
         }
@@ -706,9 +833,13 @@ class WinPerfCollector:
             if self._pdh is not None:
                 self._pdh.close()
                 self._pdh = None
+            if self._igcl is not None:
+                self._igcl.close()
+                self._igcl = None
+            self._igcl_initialized = False
 
     def close(self) -> None:
-        """Release PDH resources explicitly when used synchronously."""
+        """Release PDH and IGCL resources explicitly when used synchronously."""
         self.stop()
 
     def __del__(self) -> None:
@@ -716,5 +847,8 @@ class WinPerfCollector:
             if self._pdh is not None:
                 self._pdh.close()
                 self._pdh = None
+            if self._igcl is not None:
+                self._igcl.close()
+                self._igcl = None
         except Exception:
             pass

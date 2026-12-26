@@ -17,8 +17,9 @@
   "upscaler": {
     "backend": "magpie",
     "scale_mode": "nis",
-    "fallback_modes": ["fsr1", "cas", "lanczos"],
+    "fallback_modes": ["sgsr", "fsr1", "cas", "lanczos"],
     "mode_presets": {
+      "sgsr": { "sharpness": 0.35, "recommended_for": "Qualcomm SGSR 1-pase ultra-frio, menor carga ALU iGPU" },
       "fsr1": { "sharpness": 0.45, "recommended_for": "Calidad/nitidez general 720p-810p -> 1080p" },
       "nis": { "sharpness": 0.35, "recommended_for": "1 pase FP16, menor calor GPU y baja latencia" },
       "cas": { "sharpness": 0.30, "recommended_for": "900p ligero sin artefactos de borde" }
@@ -57,7 +58,8 @@
       "perf_epp": 90,
       "perf_epp1": 75,
       "intel_gfx_power": 0,
-      "scale_mode": "nis",
+      "target_pkg_watts": 18.0,
+      "scale_mode": "sgsr",
       "sharpness": 0.35,
       "frame_rate_limiter_enabled": true
     },
@@ -70,6 +72,7 @@
       "perf_epp": 85,
       "perf_epp1": 70,
       "intel_gfx_power": 1,
+      "target_pkg_watts": 22.0,
       "scale_mode": "nis",
       "sharpness": 0.35,
       "frame_rate_limiter_enabled": true
@@ -83,6 +86,7 @@
       "perf_epp": 80,
       "perf_epp1": 55,
       "intel_gfx_power": 2,
+      "target_pkg_watts": 26.0,
       "scale_mode": "nis",
       "sharpness": 0.35,
       "frame_rate_limiter_enabled": true
