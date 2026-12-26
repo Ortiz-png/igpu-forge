@@ -385,7 +385,8 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
                     "Continuando con fallback seguro."
                 )
 
-    upscaler = create_upscaler_adapter(repo_root, safe_mode=safe_mode)
+    disable_upscaler = safe_mode or bool(getattr(args, "no_upscaler", False))
+    upscaler = create_upscaler_adapter(repo_root, safe_mode=disable_upscaler)
     tx = TransactionManager(state_dir, platform, upscaler)
     session_id = _new_session_id()
 
@@ -403,6 +404,7 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         return tx.apply_thermal_step_down(
             cpu_boost_cap_pct=int(payload.get("cpu_boost_cap_pct", 75)),
             perf_boost_mode=int(payload.get("perf_boost_mode", 0)),
+            cpu_freq_max_mhz=payload.get("cpu_freq_max_mhz"),
         )
 
     governor = ThermalGovernor(
@@ -410,6 +412,8 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         initial_perf_boost_mode=profile.perf_boost_mode,
         on_step_down=None if safe_mode else _on_thermal_step_down,
         events_path=telemetry_dir / f"{session_id}_events.jsonl",
+        initial_freq_max_mhz=profile.cpu_freq_max_mhz,
+        preserve_efficient_boost=(profile.thermal_mode == "smart"),
     )
 
     started_collectors: list[Any] = []
@@ -459,9 +463,14 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
 
         if not safe_mode:
             print("\nInstrucciones rapidas de prueba:")
-            print(f"  1. Configura tu juego en MODO VENTANA a {profile.render_width}x{profile.render_height} (o 1280x720).")
-            print(f"  2. Enfoca la ventana del juego y presiona {profile.hotkey} para escalar con Magpie.")
-            print("  3. Presiona Ctrl+C en esta consola cuando termines para revertir todo automaticamente.")
+            if disable_upscaler:
+                print("  1. Magpie desactivado (--no-upscaler): activa FSR 3 / FSR 2 / XeSS nativo dentro del juego en Calidad o Equilibrado.")
+                print("  2. Mantiene resolucion 1080p nativa, control termico reversible y monitoreo en tiempo real.")
+                print("  3. Presiona Ctrl+C en esta consola cuando termines para revertir todo automaticamente.")
+            else:
+                print(f"  1. Configura tu juego en MODO VENTANA a {profile.render_width}x{profile.render_height} (o 1280x720).")
+                print(f"  2. Enfoca la ventana del juego y presiona {profile.hotkey} para escalar con Magpie.")
+                print("  3. Presiona Ctrl+C en esta consola cuando termines para revertir todo automaticamente.")
         else:
             print("\nModo seguro activo: no se modifico energia ni se lanzo Magpie. Presiona Ctrl+C para terminar.")
 
@@ -848,11 +857,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--process", default=None, help="Nombre del proceso del juego (ej. SonsOfTheForest.exe).")
     p_start.add_argument("--profile", default=None, help="Override del perfil de hardware.")
     p_start.add_argument("--game-profile", default=None, help="Receta de juego en profiles/games/.")
-    p_start.add_argument("--preset", choices=VALID_PRESETS, default=None, help="Preset rapido de juego (ej. heavy -> heavy-3d-cool).")
-    p_start.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: cool (default), balanced o perf.")
+    p_start.add_argument("--preset", choices=VALID_PRESETS, default=None, help="Preset rapido de juego (heavy -> heavy-3d-cool, max -> max-visual-native).")
+    p_start.add_argument("--thermal", choices=VALID_THERMAL_MODES, default="cool", help="Modo termico: cool (default), smart (P-core 3300MHz), balanced o perf.")
     p_start.add_argument("--fps-cap", type=int, default=None, help="Tope de FPS para el limitador integrado de Magpie (15-240).")
     p_start.add_argument("--scale-mode", choices=VALID_SCALE_MODES, default=None, help="Modo de escalado Magpie.")
     p_start.add_argument("--sharpness", type=float, default=None, help="Nitidez 0.0 - 1.0.")
+    p_start.add_argument("--no-upscaler", action="store_true", help="No lanzar Magpie (ideal si el juego ya usa FSR 3 / XeSS nativo).")
     p_start.add_argument("--safe", action="store_true", help="Modo seguro: solo telemetria, sin tuning ni Magpie.")
     p_start.add_argument("--duration", type=float, default=0.0, help="Duracion en segundos (0 = hasta Ctrl+C).")
     p_start.add_argument("--no-bootstrap", action="store_true", help="No intentar descarga automatica si falta vendor/.")

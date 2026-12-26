@@ -115,12 +115,17 @@ class ThermalGovernor:
         sustained_seconds: float = 20.0,
         cooldown_seconds: float = 60.0,
         *,
+        initial_freq_max_mhz: int = 0,
+        preserve_efficient_boost: bool = False,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.initial_boost_cap_pct = max(MIN_CPU_BOOST_CAP_PCT, min(100, int(initial_boost_cap_pct)))
         self.initial_perf_boost_mode = int(initial_perf_boost_mode)
+        self.initial_freq_max_mhz = max(0, int(initial_freq_max_mhz))
+        self.preserve_efficient_boost = bool(preserve_efficient_boost)
         self.current_boost_cap_pct = self.initial_boost_cap_pct
         self.current_perf_boost_mode = self.initial_perf_boost_mode
+        self.current_freq_max_mhz = self.initial_freq_max_mhz
 
         self.on_step_down = on_step_down
         self.events_path = Path(events_path) if events_path is not None else None
@@ -131,6 +136,8 @@ class ThermalGovernor:
         self.step_down_count = 0
         self.max_step_downs = MAX_STEP_DOWNS_PER_SESSION
         self.min_boost_cap_pct = MIN_CPU_BOOST_CAP_PCT
+        self.min_freq_max_mhz = 2500
+        self.freq_step_mhz = 350
         self.step_size_pct = CPU_BOOST_STEP_PCT
 
         self._high_load_since: float | None = None
@@ -183,18 +190,27 @@ class ThermalGovernor:
             if sustained >= self.sustained_seconds and cooldown_ok and can_step_down:
                 prev_cap = self.current_boost_cap_pct
                 prev_mode = self.current_perf_boost_mode
+                prev_freq = self.current_freq_max_mhz
                 new_cap = max(self.min_boost_cap_pct, prev_cap - self.step_size_pct)
-                new_mode = 0
-                payload = {
+                if self.preserve_efficient_boost and prev_freq > 0:
+                    new_mode = prev_mode
+                    new_freq = max(self.min_freq_max_mhz, prev_freq - self.freq_step_mhz)
+                else:
+                    new_mode = 0
+                    new_freq = prev_freq
+                payload: dict[str, Any] = {
                     "cpu_boost_cap_pct": new_cap,
                     "perf_boost_mode": new_mode,
                 }
+                if new_freq > 0:
+                    payload["cpu_freq_max_mhz"] = new_freq
                 callback_result: dict[str, Any] | None = None
                 if self.on_step_down is not None:
                     callback_result = self.on_step_down(payload)
 
                 self.current_boost_cap_pct = new_cap
                 self.current_perf_boost_mode = new_mode
+                self.current_freq_max_mhz = new_freq
                 self.step_down_count += 1
                 self._last_step_down_ts = now
                 self._high_load_since = now
@@ -209,6 +225,7 @@ class ThermalGovernor:
                     "from": {
                         "cpu_boost_cap_pct": prev_cap,
                         "perf_boost_mode": prev_mode,
+                        "cpu_freq_max_mhz": prev_freq,
                     },
                     "to": payload,
                     "callback_result": callback_result,

@@ -9,10 +9,11 @@ from typing import Any
 from igpu_forge.core.models import HardwareProfile, MonitorInfo, ResolvedProfile
 
 VALID_SCALE_MODES = ("fsr1", "nis", "cas", "lanczos")
-VALID_THERMAL_MODES = ("cool", "balanced", "perf")
-VALID_PRESETS = ("heavy",)
+VALID_THERMAL_MODES = ("cool", "smart", "balanced", "perf")
+VALID_PRESETS = ("heavy", "max")
 PRESET_TO_GAME_PROFILE = {
     "heavy": "heavy-3d-cool",
+    "max": "max-visual-native",
 }
 HIGH_APU_KEYWORDS = ("780m", "880m", "890m", "arc", "xe-lpg", "radeon 7", "radeon 8")
 

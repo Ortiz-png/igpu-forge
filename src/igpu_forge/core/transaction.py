@@ -140,6 +140,7 @@ class TransactionManager:
         self,
         cpu_boost_cap_pct: int,
         perf_boost_mode: int = 0,
+        cpu_freq_max_mhz: int | None = None,
     ) -> dict[str, Any]:
         """Aplica un escalon termico reversible en caliente sin alterar previous_power."""
         snap = self.load_snapshot()
@@ -150,9 +151,11 @@ class TransactionManager:
 
         clamped_cap = max(50, min(100, int(cpu_boost_cap_pct)))
         boost_val = max(0, min(6, int(perf_boost_mode)))
+        freq_val = max(0, int(cpu_freq_max_mhz)) if cpu_freq_max_mhz is not None else None
         res = self.platform.apply_power_tuning(
             clamped_cap,
             perf_boost_mode=boost_val,
+            cpu_freq_max_mhz=freq_val,
         )
 
         # Jamas sobreescribir previous_power; solo registrar el evento de step-down
@@ -160,6 +163,7 @@ class TransactionManager:
             "timestamp": _utc_now(),
             "cpu_boost_cap_pct": clamped_cap,
             "perf_boost_mode": boost_val,
+            "cpu_freq_max_mhz": freq_val,
             "ok": bool(res.get("ok", False)),
         }
         steps = list(snap.get("thermal_step_downs") or [])
@@ -172,6 +176,7 @@ class TransactionManager:
             "ok": bool(res.get("ok", False)),
             "cpu_boost_cap_pct": clamped_cap,
             "perf_boost_mode": boost_val,
+            "cpu_freq_max_mhz": freq_val,
             "result": res,
         }
 

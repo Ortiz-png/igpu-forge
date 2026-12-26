@@ -52,6 +52,15 @@
       "sharpness": 0.35,
       "frame_rate_limiter_enabled": true
     },
+    "smart": {
+      "perf_boost_mode": 3,
+      "cpu_boost_cap_pct": 90,
+      "cpu_freq_max_mhz": 3300,
+      "intel_gfx_power": 2,
+      "scale_mode": "fsr1",
+      "sharpness": 0.40,
+      "frame_rate_limiter_enabled": false
+    },
     "balanced": {
       "perf_boost_mode": 3,
       "cpu_boost_cap_pct": 88,

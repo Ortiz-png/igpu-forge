@@ -119,6 +119,18 @@ class TestProfileEngine(unittest.TestCase):
         self.assertEqual(resolved.render_width, 1366)
         self.assertEqual(resolved.render_height, 768)
 
+    def test_smart_thermal_and_max_visual_preset(self) -> None:
+        hw = make_mid_24gb_flex_hw()
+        resolved = self.engine.resolve(hw, thermal_mode="smart", preset="max")
+        self.assertEqual(resolved.game_profile_id, "max-visual-native")
+        self.assertEqual(resolved.thermal_mode, "smart")
+        self.assertEqual(resolved.perf_boost_mode, 3)
+        self.assertEqual(resolved.cpu_freq_max_mhz, 3300)
+        self.assertEqual(resolved.cpu_boost_cap_pct, 90)
+        self.assertEqual(resolved.render_width, 1920)
+        self.assertEqual(resolved.render_height, 1080)
+        self.assertFalse(resolved.frame_rate_limiter_enabled)
+
     def test_invalid_arguments_raise_value_error(self) -> None:
         hw = make_mid_24gb_flex_hw()
         with self.assertRaises(ValueError):

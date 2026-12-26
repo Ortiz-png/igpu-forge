@@ -1,0 +1,22 @@
+{
+  "id": "max-visual-native",
+  "name": "Maxima Calidad Visual (FSR 3 / XeSS nativo del juego + Smart Thermal)",
+  "process_names": [],
+  "notes": "Mantiene resolucion 1080p nativa y maxima nitidez cuando el juego ya incluye FSR 2/3 o XeSS nativo; evita doble reescalado y libera rendimiento de CPU P-core (3300 MHz) + RAM Dual-Channel sin tocar sliders visuales.",
+  "thermal_mode": "smart",
+  "window": {
+    "mode": "borderless",
+    "width": 1920,
+    "height": 1080,
+    "resize_via_win32": false
+  },
+  "upscaler": {
+    "scale_mode": "cas",
+    "sharpness": 0.25
+  },
+  "frame_pacing": {
+    "fps_cap": 60,
+    "frame_rate_limiter_enabled": false
+  },
+  "config_patches": []
+}
