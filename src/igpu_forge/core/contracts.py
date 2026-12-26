@@ -24,6 +24,10 @@ class PlatformAdapter(Protocol):
         perf_boost_mode: int | None = None,
         cpu_freq_max_mhz: int | None = None,
         intel_gfx_power: int | None = None,
+        cpu_boost_cap1_pct: int | None = None,
+        cpu_freq_max1_mhz: int | None = None,
+        perf_epp: int | None = None,
+        perf_epp1: int | None = None,
     ) -> dict[str, Any]: ...
 
     def restore_power_state(self, state: PowerState) -> dict[str, Any]: ...

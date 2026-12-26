@@ -41,10 +41,18 @@ class PowerState:
     scheme_name: str | None = None
     procthrottlemax_ac: int | None = None
     procthrottlemax_dc: int | None = None
+    procthrottlemax1_ac: int | None = None
+    procthrottlemax1_dc: int | None = None
     perf_boost_mode_ac: int | None = None
     perf_boost_mode_dc: int | None = None
     proc_freq_max_ac: int | None = None
     proc_freq_max_dc: int | None = None
+    proc_freq_max1_ac: int | None = None
+    proc_freq_max1_dc: int | None = None
+    perf_epp_ac: int | None = None
+    perf_epp_dc: int | None = None
+    perf_epp1_ac: int | None = None
+    perf_epp1_dc: int | None = None
     intel_gfx_power_ac: int | None = None
     intel_gfx_power_dc: int | None = None
 
@@ -60,10 +68,18 @@ class PowerState:
             scheme_name=data.get("scheme_name"),
             procthrottlemax_ac=data.get("procthrottlemax_ac"),
             procthrottlemax_dc=data.get("procthrottlemax_dc"),
+            procthrottlemax1_ac=data.get("procthrottlemax1_ac"),
+            procthrottlemax1_dc=data.get("procthrottlemax1_dc"),
             perf_boost_mode_ac=data.get("perf_boost_mode_ac"),
             perf_boost_mode_dc=data.get("perf_boost_mode_dc"),
             proc_freq_max_ac=data.get("proc_freq_max_ac"),
             proc_freq_max_dc=data.get("proc_freq_max_dc"),
+            proc_freq_max1_ac=data.get("proc_freq_max1_ac"),
+            proc_freq_max1_dc=data.get("proc_freq_max1_dc"),
+            perf_epp_ac=data.get("perf_epp_ac"),
+            perf_epp_dc=data.get("perf_epp_dc"),
+            perf_epp1_ac=data.get("perf_epp1_ac"),
+            perf_epp1_dc=data.get("perf_epp1_dc"),
             intel_gfx_power_ac=data.get("intel_gfx_power_ac"),
             intel_gfx_power_dc=data.get("intel_gfx_power_dc"),
         )
@@ -134,6 +150,10 @@ class ResolvedProfile:
     thermal_mode: str = "cool"
     perf_boost_mode: int = 0
     cpu_freq_max_mhz: int = 2300
+    cpu_freq_max1_mhz: int = 0
+    cpu_boost_cap1_pct: int | None = None
+    perf_epp: int | None = None
+    perf_epp1: int | None = None
     intel_gfx_power: int = 1
     frame_rate_limiter_enabled: bool = True
     raw_profile: dict[str, Any] = field(default_factory=dict)
@@ -167,8 +187,12 @@ class ResolvedProfile:
             "system_tuning": {
                 "thermal_mode": self.thermal_mode,
                 "cpu_boost_cap_pct": self.cpu_boost_cap_pct,
+                "cpu_boost_cap1_pct": self.cpu_boost_cap1_pct,
                 "perf_boost_mode": self.perf_boost_mode,
                 "cpu_freq_max_mhz": self.cpu_freq_max_mhz,
+                "cpu_freq_max1_mhz": self.cpu_freq_max1_mhz,
+                "perf_epp": self.perf_epp,
+                "perf_epp1": self.perf_epp1,
                 "intel_gfx_power": self.intel_gfx_power,
                 "working_set_budget_mb": self.working_set_budget_mb,
                 "flex_mode_aware": self.flex_mode_aware,

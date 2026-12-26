@@ -98,6 +98,10 @@ class TransactionManager:
                     perf_boost_mode=profile.perf_boost_mode,
                     cpu_freq_max_mhz=profile.cpu_freq_max_mhz,
                     intel_gfx_power=profile.intel_gfx_power,
+                    cpu_boost_cap1_pct=profile.cpu_boost_cap1_pct,
+                    cpu_freq_max1_mhz=profile.cpu_freq_max1_mhz,
+                    perf_epp=profile.perf_epp,
+                    perf_epp1=profile.perf_epp1,
                 )
                 snapshot["power_applied"] = bool(power_res.get("ok", False))
                 snapshot["power_apply_result"] = power_res
@@ -141,6 +145,10 @@ class TransactionManager:
         cpu_boost_cap_pct: int,
         perf_boost_mode: int = 0,
         cpu_freq_max_mhz: int | None = None,
+        cpu_boost_cap1_pct: int | None = None,
+        cpu_freq_max1_mhz: int | None = None,
+        perf_epp: int | None = None,
+        perf_epp1: int | None = None,
     ) -> dict[str, Any]:
         """Aplica un escalon termico reversible en caliente sin alterar previous_power."""
         snap = self.load_snapshot()
@@ -152,18 +160,30 @@ class TransactionManager:
         clamped_cap = max(50, min(100, int(cpu_boost_cap_pct)))
         boost_val = max(0, min(6, int(perf_boost_mode)))
         freq_val = max(0, int(cpu_freq_max_mhz)) if cpu_freq_max_mhz is not None else None
+        cap1_val = max(50, min(100, int(cpu_boost_cap1_pct))) if cpu_boost_cap1_pct is not None else None
+        freq1_val = max(0, int(cpu_freq_max1_mhz)) if cpu_freq_max1_mhz is not None else None
+        epp_val = max(0, min(100, int(perf_epp))) if perf_epp is not None else None
+        epp1_val = max(0, min(100, int(perf_epp1))) if perf_epp1 is not None else None
         res = self.platform.apply_power_tuning(
             clamped_cap,
             perf_boost_mode=boost_val,
             cpu_freq_max_mhz=freq_val,
+            cpu_boost_cap1_pct=cap1_val,
+            cpu_freq_max1_mhz=freq1_val,
+            perf_epp=epp_val,
+            perf_epp1=epp1_val,
         )
 
         # Jamas sobreescribir previous_power; solo registrar el evento de step-down
         step_entry = {
             "timestamp": _utc_now(),
             "cpu_boost_cap_pct": clamped_cap,
+            "cpu_boost_cap1_pct": cap1_val,
             "perf_boost_mode": boost_val,
             "cpu_freq_max_mhz": freq_val,
+            "cpu_freq_max1_mhz": freq1_val,
+            "perf_epp": epp_val,
+            "perf_epp1": epp1_val,
             "ok": bool(res.get("ok", False)),
         }
         steps = list(snap.get("thermal_step_downs") or [])
@@ -175,8 +195,12 @@ class TransactionManager:
         return {
             "ok": bool(res.get("ok", False)),
             "cpu_boost_cap_pct": clamped_cap,
+            "cpu_boost_cap1_pct": cap1_val,
             "perf_boost_mode": boost_val,
             "cpu_freq_max_mhz": freq_val,
+            "cpu_freq_max1_mhz": freq1_val,
+            "perf_epp": epp_val,
+            "perf_epp1": epp1_val,
             "result": res,
         }
 
@@ -236,7 +260,7 @@ class TransactionManager:
             except Exception as exc:
                 errors.append(f"config_restore: {exc}")
 
-        # 3. Restaurar plan de energia y los 4 controles powercfg completos
+        # 3. Restaurar plan de energia y los 8 controles powercfg completos (P/E-cores + EPP + iGPU)
         if snap.get("power_applied") or (force and snap.get("previous_power")):
             try:
                 prev_power = PowerState.from_dict(snap.get("previous_power"))

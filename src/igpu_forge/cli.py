@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -42,6 +43,46 @@ def resolve_repo_root() -> Path:
 
 def _new_session_id() -> str:
     return datetime.now(timezone.utc).strftime("sess-%Y%m%d-%H%M%S")
+
+
+def _format_hybrid_power_summary(profile: Any) -> str:
+    e_freq = getattr(profile, "cpu_freq_max_mhz", 0) or 0
+    p_freq = getattr(profile, "cpu_freq_max1_mhz", 0) or 0
+    e_epp = getattr(profile, "perf_epp", None)
+    p_epp = getattr(profile, "perf_epp1", None)
+    gfx = getattr(profile, "intel_gfx_power", None)
+
+    e_freq_str = f"{e_freq}MHz" if e_freq > 0 else "sin limite"
+    p_freq_str = f"{p_freq}MHz" if p_freq > 0 else "sin limite"
+    e_epp_str = f" EPP={e_epp}" if e_epp is not None else ""
+    p_epp_str = f" EPP={p_epp}" if p_epp is not None else ""
+    gfx_str = str(gfx) if gfx is not None else "--"
+    return f"E-cores: {e_freq_str}{e_epp_str} | P-cores: {p_freq_str}{p_epp_str} | Intel GFX={gfx_str}"
+
+
+def _build_bg_exclude_names(
+    target_process: str | None = None,
+    primary_game: str | None = None,
+) -> set[str]:
+    names: set[str] = {
+        "Magpie.exe",
+        "PresentMon.exe",
+        "presentmon.exe",
+        "python.exe",
+        "powershell.exe",
+    }
+    for raw in (target_process, primary_game):
+        if not raw:
+            continue
+        clean = str(raw).strip()
+        if not clean:
+            continue
+        names.add(clean)
+        if clean.lower().endswith(".exe"):
+            names.add(clean[:-4])
+        else:
+            names.add(f"{clean}.exe")
+    return names
 
 
 def _print_header(title: str) -> None:
@@ -240,18 +281,24 @@ def _cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
     print(f"Monitor : {hw.monitor.width}x{hw.monitor.height} @ {hw.monitor.refresh_rate_hz} Hz")
     print(
         f"Energia : {hw.power.scheme_name or 'N/A'} ({hw.power.scheme_guid or 'N/A'}) "
-        f"| PROCTHROTTLEMAX AC={hw.power.procthrottlemax_ac}% DC={hw.power.procthrottlemax_dc}%"
+        f"| PROCTHROTTLEMAX AC={hw.power.procthrottlemax_ac}% DC={hw.power.procthrottlemax_dc}% "
+        f"| P-cores(1) AC={hw.power.procthrottlemax1_ac}% DC={hw.power.procthrottlemax1_dc}%"
     )
     print(
         f"          PERFBOOSTMODE AC={hw.power.perf_boost_mode_ac} DC={hw.power.perf_boost_mode_dc} "
-        f"| PROCFREQMAX AC={hw.power.proc_freq_max_ac} MHz "
-        f"| Intel GFX Power AC={hw.power.intel_gfx_power_ac}"
+        f"| PROCFREQMAX E={hw.power.proc_freq_max_ac} MHz / P={hw.power.proc_freq_max1_ac} MHz "
+        f"| EPP E={hw.power.perf_epp_ac}/{hw.power.perf_epp_dc} P={hw.power.perf_epp1_ac}/{hw.power.perf_epp1_dc} "
+        f"| Intel GFX AC={hw.power.intel_gfx_power_ac}"
     )
 
     _print_header("Perfil recomendado")
     game_suffix = f" + receta={profile.game_profile_id}" if profile.game_profile_id else ""
     print(f"Perfil  : {profile.id} ({profile.name}){game_suffix}")
-    print(f"Termico : {profile.thermal_mode.upper()} | PERFBOOSTMODE={profile.perf_boost_mode} | CPU cap={profile.cpu_boost_cap_pct}% | Freq max={profile.cpu_freq_max_mhz} MHz | Intel GFX={profile.intel_gfx_power}")
+    print(
+        f"Termico : {profile.thermal_mode.upper()} | {_format_hybrid_power_summary(profile)} | "
+        f"PERFBOOSTMODE={profile.perf_boost_mode} | E-cap={profile.cpu_boost_cap_pct}% | "
+        f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%"
+    )
     print(f"Escalado: {profile.render_width}x{profile.render_height} -> {profile.target_width}x{profile.target_height}")
     print(
         f"Upscaler: {profile.scale_mode.upper()} | sharpness={profile.sharpness:.2f} | "
@@ -422,6 +469,10 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
     diagnosis: dict[str, Any] | None = None
     diagnosis_path: Path | None = None
     last_gov_event: dict[str, Any] | None = None
+    bg_agent: Any | None = None
+    bg_exclude_pids: set[int] = {os.getpid()}
+    bg_exclude_names: set[str] = _build_bg_exclude_names(args.process)
+    use_bg_agent = (not safe_mode) and (not bool(getattr(args, "no_bg_agent", False)))
 
     try:
         snapshot = tx.begin_session(
@@ -430,6 +481,27 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
             safe_mode=safe_mode,
             target_process=args.process,
         )
+
+        if snapshot.get("watchdog_pid"):
+            try:
+                bg_exclude_pids.add(int(snapshot["watchdog_pid"]))
+            except (TypeError, ValueError):
+                pass
+
+        bg_apply_res: dict[str, Any] | None = None
+        if use_bg_agent:
+            try:
+                from igpu_forge.core.background_agent import BackgroundHardwareAgent
+
+                bg_agent = BackgroundHardwareAgent(cooldown_seconds=45.0)
+                bg_apply_res = bg_agent.apply_background_eco(
+                    exclude_pids=bg_exclude_pids,
+                    exclude_names=bg_exclude_names,
+                    trim_ram=True,
+                )
+            except Exception as exc:
+                print(f"[AVISO] BackgroundHardwareAgent no pudo iniciarse: {exc}")
+                bg_agent = None
 
         if args.resize_window and args.process and not safe_mode:
             resize_res = platform.resize_window(args.process, profile.render_width, profile.render_height)
@@ -453,9 +525,17 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
             f"FPS limiter={'ON' if profile.frame_rate_limiter_enabled else 'OFF'} @ {profile.fps_cap} FPS)"
         )
         print(
-            f"Control termico: PERFBOOSTMODE={profile.perf_boost_mode} | CPU cap={profile.cpu_boost_cap_pct}% | "
-            f"Freq max={profile.cpu_freq_max_mhz} MHz | Intel GFX={profile.intel_gfx_power}"
+            f"Control hibrido: {_format_hybrid_power_summary(profile)} | "
+            f"PERFBOOSTMODE={profile.perf_boost_mode} | E-cap={profile.cpu_boost_cap_pct}% | "
+            f"P-cap={profile.cpu_boost_cap1_pct if profile.cpu_boost_cap1_pct is not None else '--'}%"
         )
+        if bg_apply_res is not None:
+            print(
+                f"Agente fondo   : {int(bg_apply_res.get('throttled_count', 0))} procesos anclados a E-cores (EcoQoS) | "
+                f"{float(bg_apply_res.get('reclaimed_mb', 0.0)):.1f} MB RAM Dual-Channel recuperados"
+            )
+        elif not safe_mode:
+            print("Agente fondo   : DESACTIVADO (--no-bg-agent)")
         print(f"Telemetria     : {', '.join(getattr(c, 'name', '?') for c in started_collectors) or 'ninguna'}")
         print(f"Proceso target : {args.process or '(cualquier juego en primer plano)'}")
         if snapshot.get("watchdog_pid"):
@@ -504,6 +584,17 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
             if gov_event is not None:
                 last_gov_event = gov_event
 
+            bg_trim_res: dict[str, Any] | None = None
+            if bg_agent is not None and live.get("in_dual_channel_zone") is False:
+                try:
+                    dyn_exclude = _build_bg_exclude_names(args.process, live.get("primary_game"))
+                    bg_trim_res = bg_agent.reclaim_background_ram(
+                        exclude_pids=bg_exclude_pids,
+                        exclude_names=dyn_exclude,
+                    )
+                except Exception:
+                    bg_trim_res = None
+
             live_payload = {
                 "session_id": session_id,
                 "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -550,6 +641,19 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
                         flush=True,
                     )
 
+            if (
+                bg_trim_res is not None
+                and bg_trim_res.get("ok")
+                and not bg_trim_res.get("skipped")
+            ):
+                if is_tty and use_live:
+                    print()
+                print(
+                    f"[BG-AGENT] Flex Mode RAM trim: {int(bg_trim_res.get('trimmed_count', 0))} procesos de fondo -> "
+                    f"{float(bg_trim_res.get('reclaimed_mb', 0.0)):.1f} MB recuperados (juego intacto).",
+                    flush=True,
+                )
+
         if use_live and is_tty:
             print()
 
@@ -584,12 +688,28 @@ def _cmd_start(args: argparse.Namespace, repo_root: Path) -> int:
         except Exception as exc:
             print(f"[AVISO] No se pudo guardar el resumen o diagnostico de telemetria: {exc}")
 
+        bg_restore_res: dict[str, Any] | None = None
+        if bg_agent is not None:
+            try:
+                bg_restore_res = bg_agent.restore()
+            except Exception as exc:
+                bg_restore_res = {"ok": False, "restored_count": 0, "exited_count": 0, "errors": [str(exc)]}
+
         restore_res = tx.restore(force=False, quiet=False)
         _print_header("Cierre y rollback garantizado")
         print(
             f"Rollback   : {restore_res.get('status')} "
             f"(ok={restore_res.get('ok')}, tiempo={restore_res.get('elapsed_ms')} ms)"
         )
+        if bg_restore_res is not None:
+            restored_n = int(bg_restore_res.get("restored_count", 0))
+            exited_n = int(bg_restore_res.get("exited_count", 0))
+            err_list = bg_restore_res.get("errors") or []
+            err_note = f", errores={len(err_list)}" if err_list else ""
+            print(
+                f"Agente BG  : {restored_n} procesos de fondo restaurados "
+                f"(ya cerrados={exited_n}{err_note})"
+            )
         if summary_path:
             print(f"Telemetria : {summary_path}")
         if summary:
@@ -863,6 +983,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--scale-mode", choices=VALID_SCALE_MODES, default=None, help="Modo de escalado Magpie.")
     p_start.add_argument("--sharpness", type=float, default=None, help="Nitidez 0.0 - 1.0.")
     p_start.add_argument("--no-upscaler", action="store_true", help="No lanzar Magpie (ideal si el juego ya usa FSR 3 / XeSS nativo).")
+    p_start.add_argument("--no-bg-agent", action="store_true", help="Desactiva el agente de fondo (EcoQoS en E-cores + trim de RAM Dual-Channel).")
     p_start.add_argument("--safe", action="store_true", help="Modo seguro: solo telemetria, sin tuning ni Magpie.")
     p_start.add_argument("--duration", type=float, default=0.0, help="Duracion en segundos (0 = hasta Ctrl+C).")
     p_start.add_argument("--no-bootstrap", action="store_true", help="No intentar descarga automatica si falta vendor/.")

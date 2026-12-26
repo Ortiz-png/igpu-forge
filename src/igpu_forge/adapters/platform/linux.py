@@ -31,13 +31,21 @@ class LinuxPlatformAdapter:
         perf_boost_mode: int | None = None,
         cpu_freq_max_mhz: int | None = None,
         intel_gfx_power: int | None = None,
+        cpu_boost_cap1_pct: int | None = None,
+        cpu_freq_max1_mhz: int | None = None,
+        perf_epp: int | None = None,
+        perf_epp1: int | None = None,
     ) -> dict[str, Any]:
         return {
             "ok": True,
             "stub": True,
             "requested_pct": cpu_boost_cap_pct,
+            "cpu_boost_cap1_pct": cpu_boost_cap1_pct,
             "perf_boost_mode": perf_boost_mode,
             "cpu_freq_max_mhz": cpu_freq_max_mhz,
+            "cpu_freq_max1_mhz": cpu_freq_max1_mhz,
+            "perf_epp": perf_epp,
+            "perf_epp1": perf_epp1,
             "intel_gfx_power": intel_gfx_power,
         }
 

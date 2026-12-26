@@ -110,6 +110,10 @@ class Win32PlatformAdapter:
         perf_boost_mode: int | None = None,
         cpu_freq_max_mhz: int | None = None,
         intel_gfx_power: int | None = None,
+        cpu_boost_cap1_pct: int | None = None,
+        cpu_freq_max1_mhz: int | None = None,
+        perf_epp: int | None = None,
+        perf_epp1: int | None = None,
     ) -> dict[str, Any]:
         clamped_cap = max(50, min(100, int(cpu_boost_cap_pct)))
         args = [
@@ -120,6 +124,14 @@ class Win32PlatformAdapter:
             "-ProcThrottleMaxDc",
             str(clamped_cap),
         ]
+        if cpu_boost_cap1_pct is not None:
+            cap1_val = max(50, min(100, int(cpu_boost_cap1_pct)))
+            args.extend([
+                "-ProcThrottleMax1Ac",
+                str(cap1_val),
+                "-ProcThrottleMax1Dc",
+                str(cap1_val),
+            ])
         if perf_boost_mode is not None:
             boost_val = max(0, min(6, int(perf_boost_mode)))
             args.extend([
@@ -135,6 +147,30 @@ class Win32PlatformAdapter:
                 str(freq_val),
                 "-ProcFreqMaxDc",
                 str(freq_val),
+            ])
+        if cpu_freq_max1_mhz is not None:
+            freq1_val = max(0, int(cpu_freq_max1_mhz))
+            args.extend([
+                "-ProcFreqMax1Ac",
+                str(freq1_val),
+                "-ProcFreqMax1Dc",
+                str(freq1_val),
+            ])
+        if perf_epp is not None:
+            epp_val = max(0, min(100, int(perf_epp)))
+            args.extend([
+                "-PerfEppAc",
+                str(epp_val),
+                "-PerfEppDc",
+                str(epp_val),
+            ])
+        if perf_epp1 is not None:
+            epp1_val = max(0, min(100, int(perf_epp1)))
+            args.extend([
+                "-PerfEpp1Ac",
+                str(epp1_val),
+                "-PerfEpp1Dc",
+                str(epp1_val),
             ])
         if intel_gfx_power is not None:
             gfx_val = max(0, min(2, int(intel_gfx_power)))
@@ -154,6 +190,10 @@ class Win32PlatformAdapter:
             args.extend(["-ProcThrottleMaxAc", str(int(state.procthrottlemax_ac))])
         if state.procthrottlemax_dc is not None:
             args.extend(["-ProcThrottleMaxDc", str(int(state.procthrottlemax_dc))])
+        if state.procthrottlemax1_ac is not None:
+            args.extend(["-ProcThrottleMax1Ac", str(int(state.procthrottlemax1_ac))])
+        if state.procthrottlemax1_dc is not None:
+            args.extend(["-ProcThrottleMax1Dc", str(int(state.procthrottlemax1_dc))])
         if state.perf_boost_mode_ac is not None:
             args.extend(["-PerfBoostModeAc", str(int(state.perf_boost_mode_ac))])
         if state.perf_boost_mode_dc is not None:
@@ -162,6 +202,18 @@ class Win32PlatformAdapter:
             args.extend(["-ProcFreqMaxAc", str(int(state.proc_freq_max_ac))])
         if state.proc_freq_max_dc is not None:
             args.extend(["-ProcFreqMaxDc", str(int(state.proc_freq_max_dc))])
+        if state.proc_freq_max1_ac is not None:
+            args.extend(["-ProcFreqMax1Ac", str(int(state.proc_freq_max1_ac))])
+        if state.proc_freq_max1_dc is not None:
+            args.extend(["-ProcFreqMax1Dc", str(int(state.proc_freq_max1_dc))])
+        if state.perf_epp_ac is not None:
+            args.extend(["-PerfEppAc", str(int(state.perf_epp_ac))])
+        if state.perf_epp_dc is not None:
+            args.extend(["-PerfEppDc", str(int(state.perf_epp_dc))])
+        if state.perf_epp1_ac is not None:
+            args.extend(["-PerfEpp1Ac", str(int(state.perf_epp1_ac))])
+        if state.perf_epp1_dc is not None:
+            args.extend(["-PerfEpp1Dc", str(int(state.perf_epp1_dc))])
         if state.intel_gfx_power_ac is not None:
             args.extend(["-IntelGfxPowerAc", str(int(state.intel_gfx_power_ac))])
         if state.intel_gfx_power_dc is not None:

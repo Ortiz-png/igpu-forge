@@ -145,8 +145,14 @@ class ProfileEngine:
         render_h = int(render_cfg.get("height", 720))
 
         cpu_boost_cap_pct = int(sys_cfg.get("cpu_boost_cap_pct", 80))
+        cpu_boost_cap1_pct = (
+            int(sys_cfg["cpu_boost_cap1_pct"]) if sys_cfg.get("cpu_boost_cap1_pct") is not None else None
+        )
         perf_boost_mode = int(sys_cfg.get("perf_boost_mode", 0))
         cpu_freq_max_mhz = int(sys_cfg.get("cpu_freq_max_mhz", 2300))
+        cpu_freq_max1_mhz = int(sys_cfg.get("cpu_freq_max1_mhz", 0))
+        perf_epp = int(sys_cfg["perf_epp"]) if sys_cfg.get("perf_epp") is not None else None
+        perf_epp1 = int(sys_cfg["perf_epp1"]) if sys_cfg.get("perf_epp1") is not None else None
         intel_gfx_power = int(sys_cfg.get("intel_gfx_power", 1))
         frame_rate_limiter_enabled = bool(thermal_clean == "cool")
 
@@ -158,8 +164,16 @@ class ProfileEngine:
                 perf_boost_mode = int(t_cfg["perf_boost_mode"])
             if t_cfg.get("cpu_boost_cap_pct") is not None:
                 cpu_boost_cap_pct = int(t_cfg["cpu_boost_cap_pct"])
+            if t_cfg.get("cpu_boost_cap1_pct") is not None:
+                cpu_boost_cap1_pct = int(t_cfg["cpu_boost_cap1_pct"])
             if t_cfg.get("cpu_freq_max_mhz") is not None:
                 cpu_freq_max_mhz = int(t_cfg["cpu_freq_max_mhz"])
+            if t_cfg.get("cpu_freq_max1_mhz") is not None:
+                cpu_freq_max1_mhz = int(t_cfg["cpu_freq_max1_mhz"])
+            if t_cfg.get("perf_epp") is not None:
+                perf_epp = int(t_cfg["perf_epp"])
+            if t_cfg.get("perf_epp1") is not None:
+                perf_epp1 = int(t_cfg["perf_epp1"])
             if t_cfg.get("intel_gfx_power") is not None:
                 intel_gfx_power = int(t_cfg["intel_gfx_power"])
             if t_cfg.get("scale_mode"):
@@ -240,10 +254,15 @@ class ProfileEngine:
                 f"Flex Mode activo: techo Dual-Channel={int(dual_ceiling)} MB, presupuesto sugerido={working_set_budget} MB."
             )
 
-        freq_label = f"{cpu_freq_max_mhz} MHz" if cpu_freq_max_mhz > 0 else "sin limite"
+        e_freq_label = f"{cpu_freq_max_mhz}MHz" if cpu_freq_max_mhz > 0 else "sin limite"
+        p_freq_label = f"{cpu_freq_max1_mhz}MHz" if cpu_freq_max1_mhz > 0 else "sin limite"
+        e_epp_label = f" EPP={perf_epp}" if perf_epp is not None else ""
+        p_epp_label = f" EPP={perf_epp1}" if perf_epp1 is not None else ""
+        p_cap_label = f" cap={cpu_boost_cap1_pct}%" if cpu_boost_cap1_pct is not None else ""
         notes.append(
-            f"Modo termico '{thermal_clean}': PERFBOOSTMODE={perf_boost_mode}, "
-            f"CPU cap={cpu_boost_cap_pct}%, Freq max={freq_label}, Intel GFX={intel_gfx_power}, "
+            f"Modo termico '{thermal_clean}': E-cores={e_freq_label} cap={cpu_boost_cap_pct}%{e_epp_label} | "
+            f"P-cores={p_freq_label}{p_cap_label}{p_epp_label} | "
+            f"PERFBOOSTMODE={perf_boost_mode}, Intel GFX={intel_gfx_power}, "
             f"Magpie FPS limiter={'ON' if frame_rate_limiter_enabled else 'OFF'} ({fps_cap} FPS)."
         )
 
@@ -266,6 +285,10 @@ class ProfileEngine:
             thermal_mode=thermal_clean,
             perf_boost_mode=perf_boost_mode,
             cpu_freq_max_mhz=cpu_freq_max_mhz,
+            cpu_freq_max1_mhz=cpu_freq_max1_mhz,
+            cpu_boost_cap1_pct=cpu_boost_cap1_pct,
+            perf_epp=perf_epp,
+            perf_epp1=perf_epp1,
             intel_gfx_power=intel_gfx_power,
             frame_rate_limiter_enabled=frame_rate_limiter_enabled,
             raw_profile=raw_hw,

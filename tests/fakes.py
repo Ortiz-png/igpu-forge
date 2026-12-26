@@ -45,12 +45,20 @@ def make_mid_24gb_flex_hw(refresh_hz: int = 60, vrr: bool = False) -> HardwarePr
         power=PowerState(
             scheme_guid="381b4222-f694-41f0-9685-ff5bb260df2e",
             scheme_name="Equilibrado",
-            procthrottlemax_ac=100,
-            procthrottlemax_dc=100,
+            procthrottlemax_ac=99,
+            procthrottlemax_dc=99,
+            procthrottlemax1_ac=100,
+            procthrottlemax1_dc=100,
             perf_boost_mode_ac=3,
             perf_boost_mode_dc=3,
             proc_freq_max_ac=0,
             proc_freq_max_dc=0,
+            proc_freq_max1_ac=0,
+            proc_freq_max1_dc=0,
+            perf_epp_ac=45,
+            perf_epp_dc=50,
+            perf_epp1_ac=45,
+            perf_epp1_dc=50,
             intel_gfx_power_ac=1,
             intel_gfx_power_dc=1,
         ),
@@ -76,10 +84,18 @@ def make_entry_8gb_hw() -> HardwareProfile:
             scheme_name="Balanced",
             procthrottlemax_ac=100,
             procthrottlemax_dc=100,
+            procthrottlemax1_ac=100,
+            procthrottlemax1_dc=100,
             perf_boost_mode_ac=3,
             perf_boost_mode_dc=3,
             proc_freq_max_ac=0,
             proc_freq_max_dc=0,
+            proc_freq_max1_ac=0,
+            proc_freq_max1_dc=0,
+            perf_epp_ac=45,
+            perf_epp_dc=50,
+            perf_epp1_ac=45,
+            perf_epp1_dc=50,
             intel_gfx_power_ac=1,
             intel_gfx_power_dc=1,
         ),
@@ -145,23 +161,43 @@ class FakePlatformAdapter:
         perf_boost_mode: int | None = None,
         cpu_freq_max_mhz: int | None = None,
         intel_gfx_power: int | None = None,
+        cpu_boost_cap1_pct: int | None = None,
+        cpu_freq_max1_mhz: int | None = None,
+        perf_epp: int | None = None,
+        perf_epp1: int | None = None,
     ) -> dict[str, Any]:
         prev = self.get_power_state()
         self.applied_caps.append(cpu_boost_cap_pct)
         self.applied_tunings.append({
             "cpu_boost_cap_pct": cpu_boost_cap_pct,
+            "cpu_boost_cap1_pct": cpu_boost_cap1_pct,
             "perf_boost_mode": perf_boost_mode,
             "cpu_freq_max_mhz": cpu_freq_max_mhz,
+            "cpu_freq_max1_mhz": cpu_freq_max1_mhz,
+            "perf_epp": perf_epp,
+            "perf_epp1": perf_epp1,
             "intel_gfx_power": intel_gfx_power,
         })
         self.current_power.procthrottlemax_ac = cpu_boost_cap_pct
         self.current_power.procthrottlemax_dc = cpu_boost_cap_pct
+        if cpu_boost_cap1_pct is not None and self.current_power.procthrottlemax1_ac is not None:
+            self.current_power.procthrottlemax1_ac = cpu_boost_cap1_pct
+            self.current_power.procthrottlemax1_dc = cpu_boost_cap1_pct
         if perf_boost_mode is not None:
             self.current_power.perf_boost_mode_ac = perf_boost_mode
             self.current_power.perf_boost_mode_dc = perf_boost_mode
         if cpu_freq_max_mhz is not None:
             self.current_power.proc_freq_max_ac = cpu_freq_max_mhz
             self.current_power.proc_freq_max_dc = cpu_freq_max_mhz
+        if cpu_freq_max1_mhz is not None and self.current_power.proc_freq_max1_ac is not None:
+            self.current_power.proc_freq_max1_ac = cpu_freq_max1_mhz
+            self.current_power.proc_freq_max1_dc = cpu_freq_max1_mhz
+        if perf_epp is not None and self.current_power.perf_epp_ac is not None:
+            self.current_power.perf_epp_ac = perf_epp
+            self.current_power.perf_epp_dc = perf_epp
+        if perf_epp1 is not None and self.current_power.perf_epp1_ac is not None:
+            self.current_power.perf_epp1_ac = perf_epp1
+            self.current_power.perf_epp1_dc = perf_epp1
         if intel_gfx_power is not None and self.current_power.intel_gfx_power_ac is not None:
             self.current_power.intel_gfx_power_ac = intel_gfx_power
             self.current_power.intel_gfx_power_dc = intel_gfx_power
