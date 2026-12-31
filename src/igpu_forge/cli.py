@@ -1092,6 +1092,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fb.add_argument("--profile", default=None, help="Perfil base a evaluar.")
     p_fb.add_argument("--json", action="store_true", help="Imprimir salida en formato JSON.")
 
+    sub.add_parser("gui", help="Abre la interfaz grafica de escritorio (1 clic, estilo Lossless Scaling, sin input lag).")
+
     return parser
 
 
@@ -1112,6 +1114,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_diagnose(args, repo_root)
     if args.command == "feedback":
         return _cmd_feedback(args, repo_root)
+    if args.command == "gui":
+        from igpu_forge.gui import launch_gui
+        return launch_gui(repo_root)
 
     parser.print_help()
     return 2
